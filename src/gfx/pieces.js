@@ -1,0 +1,698 @@
+import * as THREE from '../../vendor/three.module.js';
+import { tileToWorld, LAYER } from './board.js';
+import { createCreatureMaterial, createCreatureDepthMaterial } from './rig.js';
+import { CREATURES } from './characters/index.js';
+import { Animator, ARCH } from './anim.js';
+import { FACTIONS, pieceDef, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING } from '../data/manifest.js';
+
+/**
+ * Combat timing, in seconds. Authored here and nowhere else — AI, audio, VFX
+ * and the renderer all read this one clock (`design-action-combat`).
+ */
+export const TIMING = {
+  windup:   0.34,
+  strike:   0.20,
+  contactAt: 0.46,   // fraction of the active window where contact resolves
+  recover:  0.34,
+  hurt:     0.30,
+  hitstop:  0.085,
+  collapse: 0.95,    // the body goes down
+  dissolve: 0.85,    // the body goes away (only when it is not left as a corpse)
+  spawn:    0.60,
+};
+
+/** Board units. Roster heights are multiplied by this to sit on a 1.0 tile. */
+export const PIECE_SCALE = 0.88;
+export const MAX_PIECE_WIDTH = 1.12;
+const MAX_CORPSES = 22;
+
+/** How each piece crosses the causeway. Exported so the audit can judge cadence. */
+export const GAIT = {
+  [PAWN]:   { speed: 1.45, arcs: 2, sfx: 'move_slide',   leap: 0 },
+  [KNIGHT]: { speed: 3.0, arcs: 2, sfx: 'move_gallop',  leap: 0.86 },
+  [BISHOP]: { speed: 1.35, arcs: 2, sfx: 'move_slide',   leap: 0 },
+  [ROOK]:   { speed: 1.30, arcs: 2, sfx: 'castle_stone', leap: 0 },
+  [QUEEN]:  { speed: 1.40, arcs: 2, sfx: 'move_slide',   leap: 0 },
+  [KING]:   { speed: 1.25, arcs: 2, sfx: 'move_slide',   leap: 0 },
+};
+
+const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const shortAngle = (a) => {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+};
+
+const _v1 = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
+const _bq = new THREE.Quaternion();
+const _rq = new THREE.Quaternion();
+
+/**
+ * Standard chess glyphs. The creatures are distinct from each other but not
+ * self-evidently chess, so every body carries its rank on a badge at its feet.
+ */
+const GLYPH = {
+  [KING]: '\u265A', [QUEEN]: '\u265B', [ROOK]: '\u265C',
+  [BISHOP]: '\u265D', [KNIGHT]: '\u265E', [PAWN]: '\u265F',
+};
+const GLYPH_LETTER = { [KING]: 'K', [QUEEN]: 'Q', [ROOK]: 'R', [BISHOP]: 'B', [KNIGHT]: 'N', [PAWN]: 'P' };
+
+function makeGlyphTexture(type, faction) {
+  const S = 192;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const c = cv.getContext('2d');
+  const accent = `#${faction.rimLight.toString(16).padStart(6, '0')}`;
+
+  // a struck plate, so the glyph reads on both light and dark flagstones
+  c.beginPath();
+  c.arc(S / 2, S / 2, S * 0.44, 0, Math.PI * 2);
+  c.fillStyle = 'rgba(6,7,9,0.82)';
+  c.fill();
+  c.lineWidth = S * 0.035;
+  c.strokeStyle = accent;
+  c.globalAlpha = 0.9;
+  c.stroke();
+  c.globalAlpha = 1;
+
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillStyle = '#f2e9da';
+  c.font = `${Math.round(S * 0.62)}px "Apple Symbols", "Segoe UI Symbol", "DejaVu Sans", serif`;
+  const glyph = GLYPH[type];
+  const m = c.measureText(glyph);
+  // Some platforms have no chess glyphs; fall back to algebraic letters.
+  if (m.width < S * 0.12) {
+    c.font = `700 ${Math.round(S * 0.5)}px ui-monospace, Menlo, monospace`;
+    c.fillText(GLYPH_LETTER[type], S / 2, S / 2 + S * 0.02);
+  } else {
+    c.fillText(glyph, S / 2, S / 2 + S * 0.04);
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/** Soft contact shadow, generated once and shared by every body. */
+function makeBlobTexture() {
+  const s = 128;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = s;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2);
+  g.addColorStop(0, 'rgba(0,0,0,0.72)');
+  g.addColorStop(0.45, 'rgba(0,0,0,0.42)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, s, s);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Builds and owns every body on the causeway. */
+export class PieceFactory {
+  constructor(scene, opts = {}) {
+    this.scene = scene;
+    this.quality = opts.quality || 'high';
+    this.group = new THREE.Group();
+    this.group.name = 'pieces';
+    // Every body stands on the stone, not in it. Piece-local maths stays 0-based.
+    this.group.position.y = LAYER.pieces;
+    scene.add(this.group);
+
+    this.blobGeo = new THREE.PlaneGeometry(1, 1);
+    this.blobGeo.rotateX(-Math.PI / 2);
+    this.blobTex = makeBlobTexture();
+
+    // Gameplay collision: a simple upright volume, deliberately independent of
+    // the render geometry (`build-threejs-enemy-systems`).
+    this.hitGeo = new THREE.CylinderGeometry(0.4, 0.4, 1, 8, 1, true);
+    this.hitGeo.translate(0, 0.5, 0);
+    this.hitMat = new THREE.MeshBasicMaterial({ visible: false });
+
+    // Upright: the badge is billboarded to the camera every frame, so it must
+    // NOT be pre-rotated into the ground plane.
+    this.badgeGeo = new THREE.PlaneGeometry(1, 1);
+    this._badgeTex = new Map();
+
+    this.hitboxes = [];
+    this.rigs = new Set();
+    this.corpses = [];
+    this._nextSeed = 0;
+    this.missing = new Set();
+  }
+
+  badgeTexture(type, faction) {
+    const key = `${faction.id}:${type}`;
+    let t = this._badgeTex.get(key);
+    if (!t) { t = makeGlyphTexture(type, faction); this._badgeTex.set(key, t); }
+    return t;
+  }
+
+  /**
+   * Build one body. Each instance needs its own skeleton, so each is baked
+   * fresh; a missing builder falls back to an unmistakable placeholder rather
+   * than silently substituting another creature.
+   */
+  _bake(spriteId, height) {
+    const make = CREATURES[spriteId];
+    if (make) return make({ height });
+    if (!this.missing.has(spriteId)) {
+      this.missing.add(spriteId);
+      console.warn(`[bbg] no creature builder for "${spriteId}" — placeholder in use`);
+    }
+    return CREATURES.__placeholder({ height });
+  }
+
+  create(side, type, square, id) {
+    const faction = FACTIONS[side];
+    const def = pieceDef(side, type);
+
+    let h = def.height * PIECE_SCALE;
+    let fresh = this._bake(def.sprite, h);
+    if (fresh.width > MAX_PIECE_WIDTH) {
+      // Too wide for its file — shrink until it fits, then rebake exactly.
+      h *= MAX_PIECE_WIDTH / fresh.width;
+      fresh.geometry.dispose();
+      fresh = this._bake(def.sprite, h);
+    }
+
+    const mat = createCreatureMaterial(faction, { height: h });
+    const depth = createCreatureDepthMaterial(mat.userData.u);
+
+    const mesh = new THREE.SkinnedMesh(fresh.geometry, mat);
+    mesh.add(fresh.rootBone);
+    mesh.bind(fresh.skeleton);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.customDepthMaterial = depth;
+    mesh.frustumCulled = false;
+
+    const root = new THREE.Group();
+    root.add(mesh);
+    tileToWorld(square, _v1);
+    root.position.copy(_v1);
+    root.rotation.y = side === 0 ? Math.PI : 0;   // face the other host
+
+    const blobMat = new THREE.MeshBasicMaterial({
+      map: this.blobTex, transparent: true, opacity: 0.62,
+      depthWrite: false, color: 0x000000,
+    });
+    const blob = new THREE.Mesh(this.blobGeo, blobMat);
+    blob.scale.set(fresh.width * 1.35 + 0.18, 1, Math.max(fresh.depth, h * 0.3) * 1.5 + 0.18);
+    blob.position.y = 0.004;
+    blob.renderOrder = 3;
+    root.add(blob);
+
+    // Rank badge: sits on the stones and slides around the base to stay in
+    // front of the body whichever way the camera is orbiting.
+    const badgeMat = new THREE.MeshBasicMaterial({
+      map: this.badgeTexture(type, faction),
+      transparent: true, depthWrite: false, opacity: 0.9, toneMapped: false,
+    });
+    const badge = new THREE.Mesh(this.badgeGeo, badgeMat);
+    badge.scale.setScalar(0.27);
+    badge.position.set(0, h + 0.15, 0);
+    badge.renderOrder = 6;
+    badge.frustumCulled = false;
+    root.add(badge);
+
+    const hitbox = new THREE.Mesh(this.hitGeo, this.hitMat);
+    hitbox.scale.set(Math.max(0.62, fresh.width * 0.9), Math.max(0.7, h), Math.max(0.62, fresh.width * 0.9));
+    hitbox.visible = false;
+    root.add(hitbox);
+
+    const animator = new Animator(fresh, {
+      archetype: def.arch || ARCH.HUMANOID,
+      weight: def.weight,
+      height: h,
+      id: id ?? ++this._nextSeed,
+    });
+
+    const piece = new PieceRig({
+      id, side, type, square, faction, def,
+      root, mesh, blob, blobMat, badge, badgeMat, hitbox, rig: fresh, animator,
+      uniforms: mat.userData.u, material: mat, depthMaterial: depth,
+      height: h, factory: this,
+    });
+
+    hitbox.userData.rig = piece;
+    this.hitboxes.push(hitbox);
+    this.group.add(root);
+    this.rigs.add(piece);
+    return piece;
+  }
+
+  /** Leave the body on the stones. Returns true if a corpse was kept. */
+  retire(piece, { keepBody = true } = {}) {
+    this.rigs.delete(piece);
+    const hi = this.hitboxes.indexOf(piece.hitbox);
+    if (hi >= 0) this.hitboxes.splice(hi, 1);
+
+    if (!keepBody) {
+      this.group.remove(piece.root);
+      piece.dispose();
+      return false;
+    }
+
+    piece.isCorpse = true;
+    piece.uniforms.uGrim.value = 0.55;
+    piece.uniforms.uBlood.value = Math.max(0.6, piece.uniforms.uBlood.value);
+    piece.uniforms.uRim.value = 0.10;
+    piece.blobMat.opacity = 0.34;
+    piece.badge.visible = false;
+    piece.mesh.castShadow = false;
+    this.corpses.push(piece);
+
+    // The causeway only holds so many. The oldest burn away.
+    while (this.corpses.length > MAX_CORPSES) {
+      const old = this.corpses.shift();
+      old.fadeAway();
+    }
+    return true;
+  }
+
+  clearCorpses() {
+    for (const c of this.corpses) {
+      this.group.remove(c.root);
+      c.dispose();
+    }
+    this.corpses.length = 0;
+  }
+
+  remove(piece) {
+    if (piece.isCorpse) return;
+    this.rigs.delete(piece);
+    const hi = this.hitboxes.indexOf(piece.hitbox);
+    if (hi >= 0) this.hitboxes.splice(hi, 1);
+    this.group.remove(piece.root);
+    piece.dispose();
+  }
+
+  clear() {
+    for (const p of Array.from(this.rigs)) this.remove(p);
+    this.rigs.clear();
+    this.hitboxes.length = 0;
+    this.clearCorpses();
+  }
+
+  update(dt, t, camera) {
+    for (const p of this.rigs) p.update(dt, t, camera);
+    for (let i = this.corpses.length - 1; i >= 0; i--) {
+      const c = this.corpses[i];
+      c.updateCorpse(dt, t);
+      if (c.gone) {
+        this.group.remove(c.root);
+        c.dispose();
+        this.corpses.splice(i, 1);
+      }
+    }
+  }
+
+  dispose() {
+    this.clear();
+    this.blobGeo.dispose(); this.blobTex.dispose();
+    this.badgeGeo.dispose();
+    for (const [, t] of this._badgeTex) t.dispose();
+    this._badgeTex.clear();
+    this.hitGeo.dispose(); this.hitMat.dispose();
+    this.scene.remove(this.group);
+  }
+}
+
+/**
+ * One body. Owns its animation timeline; every transition is awaited by the turn
+ * sequencer so simulation and presentation can never disagree.
+ */
+export class PieceRig {
+  constructor(o) {
+    Object.assign(this, o);
+    this.state = 'idle';
+    this.alive = true;
+    this.dead = false;
+    this.isCorpse = false;
+    this.gone = false;
+    this.hitFlash = 0;
+    this.selected = false;
+    this.meta = { aspect: this.rig.width / this.height };
+
+    this._anim = null;
+    this._resolve = null;
+    this._gait = GAIT[this.type];
+    this._basePos = new THREE.Vector3().copy(this.root.position);
+    this._from = new THREE.Vector3();
+    this._to = new THREE.Vector3();
+    this._facing = this.root.rotation.y;
+    this._baseFacing = this.root.rotation.y;
+    this._targetFacing = this._facing;
+    this._lookTarget = null;
+    this._fade = 0;
+    this._idleState = this.def.idle && this.animator.states[this.def.idle] ? this.def.idle : 'idle';
+
+    this.animator.play(this._idleState, { fade: 0 });
+  }
+
+  // ── plumbing ────────────────────────────────────────────────────
+  _begin(kind, dur, extra) {
+    if (this._resolve) { const r = this._resolve; this._resolve = null; r(); }
+    this._anim = Object.assign({ kind, t: 0, dur, fired: {} }, extra);
+    this.state = kind;
+    return new Promise((res) => { this._resolve = res; });
+  }
+
+  _finish() {
+    this._anim = null;
+    this.state = this.dead ? 'dead' : 'idle';
+    if (!this.dead) this.animator.play(this._idleState, { fade: 0.22 });
+    const r = this._resolve;
+    this._resolve = null;
+    if (r) r();
+  }
+
+  setSquare(square) {
+    this.square = square;
+    tileToWorld(square, this._basePos);
+    if (!this._anim) this.root.position.copy(this._basePos);
+  }
+
+  snapTo(square) {
+    this.setSquare(square);
+    this.root.position.copy(this._basePos);
+    this.animator.reset();
+  }
+
+  setSelected(on) { this.selected = on; }
+
+  /** Turn the body toward a square (yaw only). */
+  lookAtSquare(square) {
+    tileToWorld(square, _v1);
+    this._targetFacing = Math.atan2(
+      _v1.x - this.root.position.x,
+      _v1.z - this.root.position.z,
+    );
+  }
+
+  /** Keep the head aimed at a world point until cleared. */
+  watch(worldPos) {
+    this._lookTarget = worldPos ? _v2.copy(worldPos).clone() : null;
+  }
+
+  // ── animations ──────────────────────────────────────────────────
+
+  spawn() {
+    this.animator.play('spawn', { fade: 0 });
+    return this._begin('spawn', TIMING.spawn);
+  }
+
+  moveTo(square, opts = {}) {
+    const g = this._gait;
+    this._from.copy(this.root.position);
+    tileToWorld(square, this._to);
+    const dist = this._from.distanceTo(this._to);
+    const dur = Math.min(1.35, Math.max(0.34, dist / g.speed));
+    this.square = square;
+    this._basePos.copy(this._to);
+    this.lookAtSquare(square);
+    const leaping = g.leap > 0.4;
+    this.animator.play(leaping ? 'leap' : 'walk', { fade: leaping ? 0.06 : 0.14 });
+    return this._begin('move', dur, {
+      dist,
+      onStep: opts.onStep || null,
+      onLaunch: opts.onLaunch || null,
+      onLand: opts.onLand || null,
+      steps: g.arcs,
+      leap: g.leap,
+    });
+  }
+
+  async strike(targetSquare, opts = {}) {
+    this.lookAtSquare(targetSquare);
+    tileToWorld(targetSquare, this._to);
+    this._from.copy(this.root.position);
+    this.watch(this._to);
+
+    this.animator.play('windup', { fade: 0.10 });
+    await this._begin('windup', TIMING.windup, { target: targetSquare });
+
+    this.animator.play('strike', { fade: 0.05 });
+    await this._begin('strike', TIMING.strike, {
+      target: targetSquare,
+      onContact: opts.onContact || null,
+      advance: opts.advance !== false,
+    });
+
+    this.animator.play('recover', { fade: 0.08 });
+    await this._begin('recover', TIMING.recover, { advance: opts.advance !== false });
+    this.watch(null);
+  }
+
+  flinch(amount = 1) {
+    this.hitFlash = 1;
+    this.animator.flash(amount);
+    this.animator.play('hurt', { fade: 0.06 });
+    return this._begin('hurt', TIMING.hurt, { amount });
+  }
+
+  /** Brace. Used by a king that has been answered for. */
+  guard(on) {
+    if (this._anim) return;
+    this.animator.play(on ? 'guard' : this._idleState, { fade: 0.3 });
+  }
+
+  die(opts = {}) {
+    this.alive = false;
+    this.hitFlash = 1;
+    const dir = opts.dir ?? (Math.random() - 0.5);
+    this.animator.setDeathDir(dir);
+    this.animator.play('death', { fade: 0.05 });
+    this._killDir = dir;
+    const keepBody = opts.keepBody !== false;
+    return this._begin('die', keepBody ? TIMING.collapse : TIMING.collapse + TIMING.dissolve, {
+      onCollapsed: opts.onCollapsed || null,
+      onGone: opts.onGone || null,
+      keepBody,
+    });
+  }
+
+  /** Leave without dying — promotion consumes the footman rather than killing it. */
+  dissolveOut() {
+    this.alive = false;
+    return this._begin('dissolveOut', 0.6);
+  }
+
+  /** An old corpse burning off the board. */
+  fadeAway() {
+    this._fade = 0.0001;
+  }
+
+  // ── frame ───────────────────────────────────────────────────────
+  update(dt, t, camera) {
+    const u = this.uniforms;
+    u.uTime.value = t;
+
+    this.hitFlash = Math.max(0, this.hitFlash - dt * 6.5);
+    u.uHit.value = this.hitFlash;
+    u.uSelect.value += ((this.selected ? 1 : 0) - u.uSelect.value) * Math.min(1, dt * 10);
+
+    const a = this._anim;
+    if (a) {
+      a.t += dt;
+      const k = clamp01(a.t / a.dur);
+      switch (a.kind) {
+        case 'spawn': this._animSpawn(k); break;
+        case 'move': this._animMove(k, a); break;
+        case 'windup': this._animWindup(k); break;
+        case 'strike': this._animStrike(k, a); break;
+        case 'recover': this._animRecover(k, a); break;
+        case 'hurt': this._animHurt(k, a); break;
+        case 'die': this._animDie(k, a); break;
+        case 'dissolveOut': this._animDissolveOut(k); break;
+      }
+      if (a.t >= a.dur) this._finish();
+    } else if (!this.dead) {
+      this.root.position.lerp(this._basePos, Math.min(1, dt * 10));
+      this._targetFacing = this._baseFacing;
+    }
+
+    // Turn the body. Fast enough to read, slow enough to look deliberate.
+    const df = shortAngle(this._targetFacing - this._facing);
+    this._facing += df * Math.min(1, dt * 8);
+    this.root.rotation.y = this._facing;
+
+    // Badge: orbit it around the base so the body never hides it, and keep the
+    // glyph upright from wherever the player is looking.
+    if (camera && this.badge.visible) {
+      // Face the viewer exactly, at any camera angle. The badge lives under a
+      // root that yaws with the body, so undo that before applying the camera's
+      // orientation — otherwise the glyph turns with the creature.
+      camera.getWorldQuaternion(_bq);
+      this.root.getWorldQuaternion(_rq).invert();
+      this.badge.quaternion.copy(_rq).multiply(_bq);
+
+      // It rides above the head, so nothing can ever occlude it: anything
+      // nearer to the camera is also lower on screen. How high depends on the
+      // angle — looking straight down, a tall badge is thrown outward by
+      // perspective, so it drops to just clear the crown.
+      _v1.set(0, 1, 0).applyQuaternion(_bq);
+      const upright = Math.min(1, Math.abs(_v1.y));
+      this.badge.position.y = this.height + 0.055 + 0.105 * upright;
+    }
+
+    // Head tracking: the target if there is one, otherwise the camera.
+    if (this._lookTarget) {
+      this._aimHead(this._lookTarget);
+    } else if (camera && !this.dead) {
+      camera.getWorldPosition(_v1);
+      this._aimHead(_v1, 0.45);
+    }
+
+    this.animator.update(dt, t, this.root.position);
+  }
+
+  _aimHead(worldPos, gain = 1) {
+    _v1.copy(worldPos).sub(this.root.position);
+    const yaw = shortAngle(Math.atan2(_v1.x, _v1.z) - this._facing);
+    const flat = Math.hypot(_v1.x, _v1.z);
+    const pitch = Math.atan2(_v1.y - this.height * 0.8, Math.max(0.2, flat));
+    this.animator.lookAt(yaw * gain, -pitch * 0.5 * gain);
+  }
+
+  _animSpawn(k) {
+    this.animator.setPhase(k);
+    this.uniforms.uDissolve.value = Math.max(0, 1 - k * 1.4);
+  }
+
+  // A leap is three beats, not one slide: it gathers in place, flies, and lands
+  // in place. Translating across the whole window is what made it look like a
+  // walk that happened to be off the ground.
+  static LEAP_LAUNCH = 0.20;
+  static LEAP_TOUCH = 0.86;
+
+  _animMove(k, a) {
+    if (a.leap > 0.4) {
+      const L = PieceRig.LEAP_LAUNCH, T = PieceRig.LEAP_TOUCH;
+      // ballistic: constant horizontal speed between launch and touchdown
+      const hk = clamp01((k - L) / (T - L));
+      this.root.position.lerpVectors(this._from, this._to, hk);
+      // a true parabola, not a sine — it leaves fast and falls fast
+      this.root.position.y = 4 * hk * (1 - hk) * a.leap * (0.60 + a.dist * 0.13);
+      this.animator.setPhase(k);
+
+      if (!a.fired.launch && k >= L) {
+        a.fired.launch = 1;
+        if (a.onLaunch) a.onLaunch();
+      }
+      if (!a.fired.land && k >= T) {
+        a.fired.land = 1;
+        if (a.onLand) a.onLand();
+      }
+    } else {
+      this.root.position.lerpVectors(this._from, this._to, easeInOutCubic(k));
+      this.root.position.y = 0;
+      if (a.onStep && a.steps) {
+        for (let s = 1; s <= a.steps; s++) {
+          const at = (s - 0.5) / a.steps;
+          if (!a.fired[s] && k >= at) { a.fired[s] = 1; a.onStep(s); }
+        }
+      }
+    }
+    if (k >= 1) {
+      this.root.position.copy(this._to);
+      this.root.position.y = 0;
+    }
+  }
+
+  _animWindup(k) {
+    this.animator.setPhase(k);
+    const e = k * k;
+    this.root.position.lerpVectors(this._from, this._to, -0.10 * e);
+  }
+
+  _animStrike(k, a) {
+    this.animator.setPhase(k);
+    const e = easeOutCubic(k);
+    const reach = a.advance ? 0.46 : 0.30;
+    this.root.position.lerpVectors(this._from, this._to, -0.10 + (reach + 0.10) * e);
+    if (!a.fired.contact && k >= TIMING.contactAt) {
+      a.fired.contact = 1;
+      if (a.onContact) a.onContact();
+    }
+  }
+
+  _animRecover(k, a) {
+    this.animator.setPhase(k);
+    const e = easeOutCubic(k);
+    const start = a.advance ? 0.46 : 0.30;
+    this.root.position.lerpVectors(this._from, this._to, start * (1 - e));
+    if (k >= 1) this.root.position.copy(this._basePos);
+  }
+
+  _animHurt(k, a) {
+    this.animator.setPhase(k);
+    this.uniforms.uBlood.value = Math.min(1, this.uniforms.uBlood.value + 0.004 * a.amount);
+  }
+
+  _animDie(k, a) {
+    const u = this.uniforms;
+    const collapseK = clamp01(a.t / TIMING.collapse);
+    this.animator.setPhase(collapseK);
+
+    u.uGrim.value = collapseK * 0.8;
+    u.uBlood.value = Math.min(1, 0.35 + collapseK * 0.75);
+    u.uRim.value = 0.22 * (1 - collapseK * 0.75);
+
+    if (!a.keepBody) {
+      const dK = clamp01((a.t - TIMING.collapse * 0.55) / TIMING.dissolve);
+      u.uDissolve.value = dK;
+      this.blobMat.opacity = 0.62 * (1 - dK);
+    } else {
+      this.blobMat.opacity = 0.62 - collapseK * 0.28;
+    }
+
+    if (!a.fired.collapsed && collapseK >= 0.34) {
+      a.fired.collapsed = 1;
+      if (a.onCollapsed) a.onCollapsed();
+    }
+    if (!a.fired.gone && collapseK >= 0.80) {
+      a.fired.gone = 1;
+      if (a.onGone) a.onGone();
+    }
+    if (k >= 1) {
+      this.dead = true;
+      if (!a.keepBody) this.root.visible = false;
+    }
+  }
+
+  _animDissolveOut(k) {
+    const u = this.uniforms;
+    u.uDissolve.value = k;
+    this.root.position.y = k * 0.28;
+    this.blobMat.opacity = 0.62 * (1 - k);
+    if (k >= 1) { this.dead = true; this.root.visible = false; }
+  }
+
+  /** Corpses stop animating; they only settle, and eventually burn off. */
+  updateCorpse(dt, t) {
+    this.uniforms.uTime.value = t;
+    if (this._fade > 0) {
+      this._fade = Math.min(1, this._fade + dt * 0.75);
+      this.uniforms.uDissolve.value = this._fade;
+      this.blobMat.opacity = 0.34 * (1 - this._fade);
+      if (this._fade >= 1) this.gone = true;
+    }
+  }
+
+  dispose() {
+    this.material.dispose();
+    this.depthMaterial.dispose();
+    this.blobMat.dispose();
+    this.badgeMat.dispose();
+    this.mesh.geometry.dispose();
+  }
+}

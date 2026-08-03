@@ -1,0 +1,367 @@
+import {
+  FACTIONS, ROSTER, LEDGER_ICON, CODEX_PLATE, DEATH_CRY, PIECE_ORDER,
+  pieceDef, QUEEN, ROOK, BISHOP, KNIGHT,
+} from '../data/manifest.js';
+
+const $ = (id) => document.getElementById(id);
+
+const PIECE_NAME = { p: 'FOOTMAN', n: 'HOUND', b: 'SEER', r: 'BULWARK', q: 'ARCHON', k: 'CROWN' };
+
+/** Everything that lives in the DOM. The 3D layer never touches the document. */
+export class HUD {
+  constructor(handlers = {}) {
+    this.h = handlers;
+    this.el = {
+      boot: $('boot'), bootFill: $('bootFill'), bootWhat: $('bootWhat'),
+      title: $('title'), promo: $('promo'), over: $('over'), codex: $('codex'), settings: $('settings'),
+      turnPlate: $('turnPlate'), turnWho: $('turnWho'), turnEpi: $('turnEpi'),
+      banner: $('banner'), bannerBig: $('bannerBig'), bannerSub: $('bannerSub'),
+      whisper: $('whisper'),
+      gravesT: $('gravesTollveil'), gravesO: $('gravesOathbound'),
+      deadT: $('deadTollveil'), deadO: $('deadOathbound'),
+      soulsO: $('soulsO'), soulsT: $('soulsT'),
+      movesBody: $('movesBody'), evalReadout: $('evalReadout'),
+      splat: $('gore-splat'),
+      hoverCard: $('hoverCard'), hoverRank: $('hoverRank'),
+      hoverWho: $('hoverWho'), hoverRole: $('hoverRole'),
+      promoGrid: $('promoGrid'), codexGrid: $('codexGrid'),
+      overVerdict: $('overVerdict'), overReason: $('overReason'), overEpitaph: $('overEpitaph'),
+      tallyKills: $('tallyKills'), tallyLosses: $('tallyLosses'), tallyMoves: $('tallyMoves'),
+    };
+    this.side = 0;
+    this.level = 3;
+    this._bannerTimer = 0;
+    this._whisperTimer = 0;
+    this._cursor = '';
+    this._bind();
+    this._buildCodex();
+  }
+
+  // ── wiring ──────────────────────────────────────────────────────
+  _bind() {
+    const hover = () => this.h.sound?.('ui_hover');
+    const click = () => this.h.sound?.('ui_click');
+
+    for (const b of document.querySelectorAll('button')) {
+      b.addEventListener('pointerenter', hover);
+      b.addEventListener('click', click);
+    }
+
+    for (const b of document.querySelectorAll('#sideChoices .choice')) {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#sideChoices .choice').forEach((x) => x.classList.remove('sel'));
+        b.classList.add('sel');
+        this.side = Number(b.dataset.side);
+      });
+    }
+    for (const b of document.querySelectorAll('#diffChoices .diff')) {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#diffChoices .diff').forEach((x) => x.classList.remove('sel'));
+        b.classList.add('sel');
+        this.level = Number(b.dataset.level);
+      });
+    }
+
+    $('btnStart').addEventListener('click', () => {
+      this.close('title');
+      this.h.start?.(this.side, this.level);
+    });
+    $('btnCodexTitle').addEventListener('click', () => this.open('codex'));
+    $('btnCodexClose').addEventListener('click', () => this.close('codex'));
+    $('btnCodex').addEventListener('click', () => this.open('codex'));
+    $('btnTop').addEventListener('click', () => this.setTopDown(this.h.topDown?.()));
+    $('btnSettings').addEventListener('click', () => this.open('settings'));
+    $('btnSettingsClose').addEventListener('click', () => this.close('settings'));
+    $('btnUndo').addEventListener('click', () => this.h.undo?.());
+    $('btnHint').addEventListener('click', () => this.h.hint?.());
+    $('btnAgain').addEventListener('click', () => { this.close('over'); this.h.restart?.(); });
+    $('btnToTitle').addEventListener('click', () => { this.close('over'); this.open('title'); this.h.toTitle?.(); });
+    $('btnResign').addEventListener('click', () => { this.close('settings'); this.h.resign?.(); });
+
+    this._seg('setGore', (v) => this.h.setting?.('gore', Number(v)));
+    this._seg('setQuality', (v) => this.h.setting?.('quality', v));
+    this._seg('setHints', (v) => this.h.setting?.('hints', v === '1'));
+    this._seg('setShake', (v) => this.h.setting?.('shake', v === '1'));
+    $('setVol').addEventListener('input', (e) => this.h.setting?.('volume', e.target.value / 100));
+    $('setMusic').addEventListener('input', (e) => this.h.setting?.('music', e.target.value / 100));
+
+    window.addEventListener('keydown', (e) => {
+      if (e.repeat) return;
+      const k = e.key.toLowerCase();
+      if (k === 'escape') {
+        if (this.isOpen('codex')) this.close('codex');
+        else if (this.isOpen('settings')) this.close('settings');
+        else if (this.isOpen('title') || this.isOpen('over') || this.isOpen('promo')) { /* modal owns it */ }
+        else if (this.h.hasSelection?.()) this.h.cursorCancel?.();
+        else this.open('settings');
+        return;
+      }
+      if (this.isOpen('title') || this.isOpen('over')) return;
+      if (k === 'g') { this.isOpen('codex') ? this.close('codex') : this.open('codex'); }
+      if (this.anyOverlayOpen) return;
+
+      // Keyboard play: arrows walk the board, Enter/Space commits, Esc backs out.
+      const arrows = {
+        arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, 1], arrowdown: [0, -1],
+        a: [-1, 0], d: [1, 0], w: [0, 1], s: [0, -1],
+      };
+      if (arrows[k]) {
+        e.preventDefault();
+        this.h.cursorMove?.(arrows[k][0], arrows[k][1]);
+        return;
+      }
+      if (k === 'enter' || k === ' ') { e.preventDefault(); this.h.cursorConfirm?.(); return; }
+      if (k === 'backspace') { e.preventDefault(); this.h.cursorCancel?.(); return; }
+
+      if (k === 'z') this.h.undo?.();
+      if (k === 'h') this.h.hint?.();
+      if (k === 'r') this.h.flip?.();
+      if (k === 't') this.setTopDown(this.h.topDown?.());
+      if (k === 'm') this.h.toggleMute?.();
+    });
+  }
+
+  _seg(id, cb) {
+    const root = $(id);
+    if (!root) return;
+    for (const b of root.querySelectorAll('button')) {
+      b.addEventListener('click', () => {
+        for (const x of root.querySelectorAll('button')) x.classList.remove('on');
+        b.classList.add('on');
+        cb(b.dataset.v);
+      });
+    }
+  }
+
+  setSegment(id, value) {
+    const root = $(id);
+    if (!root) return;
+    for (const b of root.querySelectorAll('button')) {
+      b.classList.toggle('on', b.dataset.v === String(value));
+    }
+  }
+
+  // ── overlays ────────────────────────────────────────────────────
+  open(id) { this.el[id]?.classList.add('open'); }
+  close(id) { this.el[id]?.classList.remove('open'); }
+  isOpen(id) { return !!this.el[id]?.classList.contains('open'); }
+  get anyOverlayOpen() {
+    return ['title', 'promo', 'over', 'codex', 'settings'].some((k) => this.isOpen(k));
+  }
+
+  // ── boot ────────────────────────────────────────────────────────
+  progress(frac, what) {
+    this.el.bootFill.style.width = `${Math.round(frac * 100)}%`;
+    if (what) this.el.bootWhat.textContent = what;
+  }
+
+  bootDone() {
+    this.el.boot.classList.add('gone');
+    setTimeout(() => { this.el.boot.style.display = 'none'; }, 800);
+  }
+
+  // ── turn plate ──────────────────────────────────────────────────
+  setTurn(side, thinking) {
+    const f = FACTIONS[side];
+    this.el.turnWho.textContent = f.name;
+    this.el.turnEpi.textContent = f.epithet;
+    this.el.turnPlate.querySelector('.sidebar-mark').style.background = f.banner;
+    this.el.turnPlate.classList.toggle('busy', !!thinking);
+  }
+
+  setEval(cp, mateIn, playerSide) {
+    if (mateIn != null) {
+      this.el.evalReadout.textContent = `MATE IN ${Math.abs(mateIn)}`;
+      this.el.evalReadout.style.color = (mateIn > 0) === (playerSide === 0) ? '#7fd6a8' : '#c11d2b';
+      return;
+    }
+    if (cp == null) { this.el.evalReadout.textContent = '—'; return; }
+    const fromPlayer = playerSide === 0 ? cp : -cp;
+    const pawns = (fromPlayer / 100).toFixed(1);
+    this.el.evalReadout.textContent = `${fromPlayer >= 0 ? '+' : ''}${pawns}`;
+    this.el.evalReadout.style.color = fromPlayer >= 0 ? '#c9a24a' : '#a35a60';
+  }
+
+  // ── banners & whispers ──────────────────────────────────────────
+  banner(big, sub = '', hold = 1.8) {
+    this.el.bannerBig.textContent = big;
+    this.el.bannerSub.textContent = sub;
+    this.el.banner.classList.add('show');
+    clearTimeout(this._bannerTimer);
+    this._bannerTimer = setTimeout(() => this.el.banner.classList.remove('show'), hold * 1000);
+  }
+
+  clearBanner() {
+    clearTimeout(this._bannerTimer);
+    this.el.banner.classList.remove('show');
+  }
+
+  whisper(text, hold = 2.6) {
+    this.el.whisper.textContent = text;
+    this.el.whisper.classList.add('show');
+    clearTimeout(this._whisperTimer);
+    this._whisperTimer = setTimeout(() => this.el.whisper.classList.remove('show'), hold * 1000);
+  }
+
+  deathCry(spriteId) {
+    const lines = DEATH_CRY[spriteId];
+    if (lines) this.whisper(lines[Math.floor(Math.random() * lines.length)]);
+  }
+
+  /** A wet smear across the glass, positioned where it happened on screen. */
+  splat(ndcX = 0, ndcY = 0, amount = 1) {
+    const el = this.el.splat;
+    el.style.setProperty('--sx', `${(ndcX * 0.5 + 0.5) * 100}%`);
+    el.style.setProperty('--sy', `${(-ndcY * 0.5 + 0.5) * 100}%`);
+    el.style.transition = 'opacity .05s';
+    el.style.opacity = String(Math.min(0.85, 0.4 * amount));
+    requestAnimationFrame(() => {
+      el.style.transition = 'opacity .9s ease-out';
+      el.style.opacity = '0';
+    });
+  }
+
+  // ── ledgers ─────────────────────────────────────────────────────
+  resetLedgers() {
+    this.el.gravesT.innerHTML = '';
+    this.el.gravesO.innerHTML = '';
+    this.el.deadT.textContent = '0';
+    this.el.deadO.textContent = '0';
+    this.el.soulsO.textContent = '0';
+    this.el.soulsT.textContent = '0';
+    this.el.movesBody.innerHTML = '';
+    this.el.evalReadout.textContent = '—';
+  }
+
+  /** `side` is the side that LOST the piece. */
+  addGrave(side, type, souls) {
+    const holder = side === 1 ? this.el.gravesT : this.el.gravesO;
+    const img = document.createElement('img');
+    img.src = LEDGER_ICON[type];
+    img.alt = PIECE_NAME[type];
+    img.title = `${pieceDef(side, type).title} — ${PIECE_NAME[type]}`;
+    img.className = 'fresh';
+    holder.appendChild(img);
+    const counter = side === 1 ? this.el.deadT : this.el.deadO;
+    counter.textContent = String(holder.children.length);
+    const soulEl = side === 1 ? this.el.soulsO : this.el.soulsT;
+    soulEl.textContent = String(souls);
+  }
+
+  setMoveList(sanList) {
+    const b = this.el.movesBody;
+    b.innerHTML = '';
+    for (let i = 0; i < sanList.length; i += 2) {
+      const row = document.createElement('div');
+      row.className = 'ply';
+      const n = document.createElement('span'); n.className = 'n'; n.textContent = `${i / 2 + 1}.`;
+      const w = document.createElement('span');
+      w.className = `w${sanList[i]?.includes('x') ? ' kill' : ''}`;
+      w.textContent = sanList[i] || '';
+      const bl = document.createElement('span');
+      bl.className = `b${sanList[i + 1]?.includes('x') ? ' kill' : ''}`;
+      bl.textContent = sanList[i + 1] || '';
+      row.append(n, w, bl);
+      b.appendChild(row);
+    }
+    b.scrollTop = b.scrollHeight;
+  }
+
+  // ── promotion ───────────────────────────────────────────────────
+  askPromotion(side) {
+    const grid = this.el.promoGrid;
+    grid.innerHTML = '';
+    return new Promise((resolve) => {
+      for (const t of [QUEEN, ROOK, BISHOP, KNIGHT]) {
+        const def = pieceDef(side, t);
+        const btn = document.createElement('button');
+        btn.className = 'promo-opt';
+        const img = document.createElement('img');
+        img.src = `assets/derived/pieces/${def.sprite}.png`;
+        img.alt = def.title;
+        const nm = document.createElement('div');
+        nm.className = 'nm';
+        nm.textContent = def.title.toUpperCase();
+        btn.append(img, nm);
+        btn.addEventListener('pointerenter', () => this.h.sound?.('ui_hover'));
+        btn.addEventListener('click', () => {
+          this.h.sound?.('ui_click');
+          this.close('promo');
+          resolve(t);
+        });
+        grid.appendChild(btn);
+      }
+      this.open('promo');
+    });
+  }
+
+  // ── game over ───────────────────────────────────────────────────
+  gameOver({ verdict, reason, epitaph, kills, losses, moves, won }) {
+    this.el.overVerdict.textContent = verdict;
+    this.el.overVerdict.style.color = won === true ? '#d9b26a' : won === false ? '#c11d2b' : '#8e8578';
+    this.el.overReason.textContent = reason;
+    this.el.overEpitaph.textContent = epitaph;
+    this.el.tallyKills.textContent = String(kills);
+    this.el.tallyLosses.textContent = String(losses);
+    this.el.tallyMoves.textContent = String(moves);
+    this.open('over');
+  }
+
+  // ── codex ───────────────────────────────────────────────────────
+  _buildCodex() {
+    const grid = this.el.codexGrid;
+    grid.innerHTML = '';
+    for (const faction of FACTIONS) {
+      for (const t of PIECE_ORDER) {
+        const def = ROSTER[faction.id][t];
+        const card = document.createElement('div');
+        card.className = 'codex-card';
+        card.dataset.side = String(faction.side);
+        const img = document.createElement('img');
+        img.src = CODEX_PLATE[def.sprite] || `assets/derived/pieces/${def.sprite}.png`;
+        img.alt = def.title;
+        img.loading = 'lazy';
+        const pc = document.createElement('div');
+        pc.className = 'pc';
+        pc.textContent = PIECE_NAME[t];
+        const cap = document.createElement('div');
+        cap.className = 'cap';
+        const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = def.title;
+        const rl = document.createElement('div'); rl.className = 'rl'; rl.textContent = `${faction.name} · ${def.role}`;
+        cap.append(nm, rl);
+        card.append(img, pc, cap);
+        grid.appendChild(card);
+      }
+    }
+  }
+
+  /** Name whatever the cursor is over, so no creature is a mystery. */
+  setHover(info, x, y) {
+    const el = this.el.hoverCard;
+    if (!info) { el.classList.remove('show'); this._hoverKey = null; return; }
+    const key = `${info.side}${info.type}${info.title}`;
+    if (key !== this._hoverKey) {
+      this._hoverKey = key;
+      this.el.hoverRank.textContent = `${PIECE_NAME[info.type]} · ${info.rank}`;
+      this.el.hoverWho.textContent = info.title;
+      this.el.hoverRole.textContent = `${info.faction} · ${info.role}`;
+      el.classList.remove('oathbound', 'tollveil');
+      el.classList.add(info.side === 0 ? 'oathbound' : 'tollveil');
+    }
+    el.style.left = `${x}px`;
+    el.style.top = `${y - 14}px`;
+    el.classList.add('show');
+  }
+
+  setTopDown(on) {
+    $('btnTop')?.classList.toggle('on', !!on);
+  }
+
+  // ── cursor ──────────────────────────────────────────────────────
+  setCursor(kind) {
+    if (this._cursor === kind) return;
+    this._cursor = kind;
+    document.body.classList.remove('c-attack', 'c-interact', 'c-lock', 'c-blocked');
+    if (kind) document.body.classList.add(`c-${kind}`);
+  }
+}

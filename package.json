@@ -1,0 +1,13 @@
+{
+  "name": "black-bell-gambit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "THE BLACK BELL: The Black Bell Gambit — a grim 3D chess game",
+  "type": "module",
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node tests/all.mjs",
+    "assets": "python3 tools/preprocess_assets.py && python3 tools/extract_palettes.py && node tools/gen_creature_index.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

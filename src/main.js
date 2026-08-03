@@ -1,0 +1,1286 @@
+import * as THREE from '../vendor/three.module.js';
+import * as Chess from './chess/engine.js';
+import { SFX } from './audio/sfx.js';
+import { MusicDirector } from './audio/music.js';
+import { PostFX } from './gfx/postfx.js';
+import { Arena, tileToWorld, TILE } from './gfx/board.js';
+import { PieceFactory, TIMING } from './gfx/pieces.js';
+import { VFX } from './gfx/vfx.js';
+import { CameraRig } from './gfx/camera.js';
+import { HUD } from './ui/hud.js';
+import {
+  FACTIONS, ROSTER, SPRITE_META, TEXTURE, VFX_SHEET, KILL_RITE,
+  PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, pieceDef,
+} from './data/manifest.js';
+
+// ── settings ──────────────────────────────────────────────────────
+const settings = {
+  gore: 2,
+  quality: 'high',
+  hints: true,
+  shake: true,
+  volume: 0.7,
+  music: 0.45,
+  muted: false,
+};
+
+const MOVETIME = { 1: 220, 2: 480, 3: 900, 4: 1700, 5: 2800 };
+
+/** Ceiling on the drawing buffer per quality tier. */
+const MAX_PIXEL_RATIO = { low: 1, medium: 1.35, high: 1.7 };
+
+/**
+ * Adaptive quality (`optimize-threejs-games`): watch real frame time and shed
+ * resolution before anything that matters, then earn it back when there is room.
+ * Decorative fill goes first; gameplay readability is never touched.
+ */
+const perf = {
+  frames: 0,
+  accum: 0,
+  scale: 1,          // multiplier on the tier's pixel ratio
+  cooldown: 0,
+  enabled: true,
+};
+
+function governPerformance(dtSeconds) {
+  if (!perf.enabled || document.hidden) return;
+  // A single very long frame is a stall — a tab switch, a shader compile, the
+  // GC — not sustained load. Judging on those would drop quality for no reason.
+  if (dtSeconds > 0.05) { perf.frames = 0; perf.accum = 0; return; }
+  perf.accum += dtSeconds * 1000;
+  perf.frames++;
+  if (perf.cooldown > 0) perf.cooldown -= dtSeconds;
+  if (perf.frames < 60) return;
+
+  const avg = perf.accum / perf.frames;
+  perf.frames = 0;
+  perf.accum = 0;
+  if (perf.cooldown > 0) return;
+
+  const cap = MAX_PIXEL_RATIO[settings.quality] ?? 1.7;
+  let next = perf.scale;
+  if (avg > 19 && perf.scale > 0.7) next = Math.max(0.7, perf.scale - 0.15);
+  else if (avg < 12 && perf.scale < 1) next = Math.min(1, perf.scale + 0.15);
+
+  if (next !== perf.scale) {
+    perf.scale = next;
+    const pr = Math.max(0.6, Math.min(window.devicePixelRatio, cap) * perf.scale);
+    renderer.setPixelRatio(pr);
+    post.setSize(window.innerWidth, window.innerHeight, pr);
+    arena.setPixelRatio(pr);
+    vfx.setPixelRatio(pr);
+    perf.cooldown = 1.2;      // let it settle before judging again
+  }
+}
+
+// ── runtime state ─────────────────────────────────────────────────
+const state = {
+  game: null,
+  rigs: new Map(),       // square index -> PieceRig
+  playerSide: 0,
+  level: 3,
+  busy: false,
+  started: false,
+  over: false,
+  selected: -1,
+  legalFromSelected: [],
+  allLegal: [],
+  sanList: [],
+  undoStack: [],
+  kills: 0,
+  losses: 0,
+  souls: [0, 0],
+  nextId: 1,
+  lastMove: null,
+  hintMove: null,
+  autopilot: false,
+  cursor: -1,
+  usingKeyboard: false,
+};
+
+let renderer, scene, camera, rig, arena, factory, vfx, post, hud, music;
+let textures = {}, plates = {};
+let worker = null, workerReq = 0, workerPending = null;
+let timeScale = 1, hitstopTimer = 0, lastRaw = 1 / 60;
+
+/** Wall clock for the render loop. THREE.Clock is deprecated in r185. */
+const clock = {
+  elapsedTime: 0,
+  _last: 0,
+  start() { this._last = performance.now() / 1000; },
+  getDelta() {
+    const now = performance.now() / 1000;
+    const d = now - this._last;
+    this._last = now;
+    this.elapsedTime += d;
+    return d;
+  },
+};
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const lastPointer = { x: 0, y: 0 };
+const _w = new THREE.Vector3();
+const _w2 = new THREE.Vector3();
+const _dir = new THREE.Vector3();
+
+// ── boot ──────────────────────────────────────────────────────────
+init().catch((err) => {
+  console.error(err);
+  const what = document.getElementById('bootWhat');
+  if (what) {
+    what.textContent = `the causeway would not wake — ${err.message}`;
+    what.style.color = '#c11d2b';
+  }
+});
+
+async function init() {
+  hud = new HUD({
+    start: onStart,
+    restart: onRestart,
+    toTitle: onToTitle,
+    undo: onUndo,
+    hint: onHint,
+    resign: onResign,
+    flip: () => rig?.flip(),
+    topDown: () => {
+      const on = rig?.toggleTopDown();
+      hud.whisper(on ? 'the causeway seen from above' : 'back down among them', 1.6);
+      return on;
+    },
+    cursorMove: moveCursor,
+    cursorConfirm: confirmCursor,
+    cursorCancel: cancelCursor,
+    hasSelection: () => state.selected >= 0,
+    toggleMute: toggleMute,
+    setting: onSetting,
+    sound: (n) => SFX.ready && SFX.play(n),
+  });
+
+  hud.progress(0.02, 'raising the renderer');
+  buildRenderer();
+
+  hud.progress(0.06, 'quarrying the flagstones');
+  await loadTextures();
+
+  hud.progress(0.72, 'setting the causeway');
+  arena = new Arena(scene, textures, { quality: settings.quality });
+  arena.setPixelRatio(renderer.getPixelRatio());
+
+  factory = new PieceFactory(scene, { quality: settings.quality });
+
+  vfx = new VFX(scene, plates, {
+    quality: settings.quality,
+    gore: settings.gore,
+    onStain: (worldPos, amount, color) => {
+      arena.stainWorld(worldPos.x, worldPos.z, amount, color, Math.random());
+    },
+  });
+  vfx.setPixelRatio(renderer.getPixelRatio());
+
+  hud.progress(0.86, 'lighting the sconces');
+  post = new PostFX(renderer, scene, camera, { quality: settings.quality });
+  // Grim, not unreadable. The stock grade crushed the environment out of view:
+  // a heavy vignette plus a negative black lift left the causeway invisible.
+  post.params.vignette = 0.56;
+  post.params.lift = 0.022;
+  post.params.desaturate = 0.26;
+  post.params.contrast = 1.05;
+  post.params.bloomStrength = 0.72;
+  post.setSize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
+
+  music = new MusicDirector();
+  music.setVolume(settings.music);
+
+  hud.progress(0.94, 'seating the dead');
+  state.game = Chess.createGame();
+  rebuildRigs();
+
+  bindInput();
+  window.addEventListener('resize', onResize);
+  document.addEventListener('visibilitychange', onVisibility);
+
+  installReviewApi();
+
+  hud.progress(1, 'the bell is cracked but it will do');
+  await new Promise((r) => setTimeout(r, 260));
+  hud.bootDone();
+
+  clock.start();
+  renderer.setAnimationLoop(frame);
+}
+
+/**
+ * Deterministic review surface (`test-playable-web-games`). Lets a reviewer jump
+ * straight to a boss phase, a promotion, or a bloodbath without playing there.
+ */
+function installReviewApi() {
+  const VF = {
+    usePost: true,
+    THREE, Chess, SFX,
+    get renderer() { return renderer; },
+    get scene() { return scene; },
+    get camera() { return camera; },
+    get arena() { return arena; },
+    get factory() { return factory; },
+    get vfx() { return vfx; },
+    get post() { return post; },
+    get cam() { return rig; },
+    get hud() { return hud; },
+    get music() { return music; },
+    state, settings,
+
+    /** Jump to any position. Rebuilds the board instantly. */
+    setFen(fen) {
+      state.game = Chess.fromFEN(fen);
+      state.sanList.length = 0;
+      state.undoStack.length = 0;
+      state.kills = 0; state.losses = 0; state.souls = [0, 0];
+      hud.resetLedgers();
+      state.lastMove = null;
+      state.over = false;
+      state.busy = false;
+      state.started = true;
+      deselect();
+      rebuildRigs();
+      hud.setMoveList(state.sanList);
+      hud.setTurn(state.game.turn, false);
+      refreshLegal();
+      updateMusic();
+      return Chess.toFEN(state.game);
+    },
+
+    /** Play a move by UCI or SAN and await the full presentation. */
+    async play(notation, { suspendAI = false } = {}) {
+      const m = Chess.moveFromUci(state.game, notation) || Chess.moveFromSan(state.game, notation);
+      if (!m) throw new Error(`illegal or unparsable move: ${notation}`);
+      if (suspendAI) state.autopilot = true;
+      try { await takeTurn(m); } finally { if (suspendAI) state.autopilot = false; }
+      return Chess.toFEN(state.game);
+    },
+
+    /**
+     * Random legal play for N plies — a cheap way to generate carnage.
+     * Suspends the opponent so the review driver and the search worker cannot
+     * both try to move the same side.
+     */
+    async autoplay(plies = 10, { captureBias = 6 } = {}) {
+      state.autopilot = true;
+      try {
+        for (let i = 0; i < plies; i++) {
+          if (state.over) break;
+          const moves = Chess.legalMoves(state.game);
+          if (!moves.length) break;
+          let best = moves[0], bs = -Infinity;
+          for (const m of moves) {
+            const s = Math.random() + (m.captured ? captureBias : 0) + (m.promotion ? 4 : 0);
+            if (s > bs) { bs = s; best = m; }
+          }
+          await takeTurn(best);
+        }
+      } finally {
+        state.autopilot = false;
+      }
+      return Chess.toFEN(state.game);
+    },
+
+    /**
+     * Stop the render loop so a screenshot cannot advance time. Activating a
+     * background tab resumes rAF, which silently ran animations to completion
+     * and made every frozen-pose review wrong until this existed.
+     */
+    freeze() { renderer.setAnimationLoop(null); return true; },
+    unfreeze() { clock.start(); renderer.setAnimationLoop(frame); return true; },
+
+    /** Freeze at an exact normalised point in the piece's current animation. */
+    poseAt(fraction = 0.5, frames = 240) {
+      renderer.setAnimationLoop(null);
+      const target = Math.round(frames * fraction);
+      for (let i = 0; i < target; i++) stepFrame(1 / 60);
+      return target;
+    },
+
+    setPlayerSide(side) { state.playerSide = side; rig.faceSide(side); },
+    setLevel(n) { state.level = n; },
+    frameStep(seconds = 1 / 60) { stepFrame(seconds); },
+    /**
+     * Drive N frames by hand when rAF is throttled (background tab / headless QA).
+     * Runs synchronously — background timers are clamped to ~1s and would stall.
+     */
+    pump(frames = 60, seconds = 1 / 60) {
+      for (let i = 0; i < frames; i++) stepFrame(seconds);
+      return frames;
+    },
+
+    /** Load and run the quality audit. Lazy so it never ships in the hot path. */
+    async audit(opts) {
+      const { runAudit } = await import('./dev/audit.js');
+      const r = await runAudit(VF, opts);
+      window.__audit = r;
+      return r;
+    },
+
+    stats() {
+      const info = renderer.info;
+      return {
+        fps: Math.round(1 / Math.max(0.001, lastRaw)),
+        drawCalls: info.render.calls,
+        triangles: info.render.triangles,
+        programs: info.programs?.length ?? 0,
+        geometries: info.memory.geometries,
+        textures: info.memory.textures,
+        rigs: factory.rigs.size,
+        corpses: factory.corpses.length,
+        bloodStains: arena.blood.count,
+        turn: state.game ? (state.game.turn === 0 ? 'oathbound' : 'tollveil') : null,
+        fen: state.game ? Chess.toFEN(state.game) : null,
+        over: state.over,
+      };
+    },
+  };
+  window.VF = VF;
+}
+
+function buildRenderer() {
+  const canvas = document.getElementById('stage');
+  renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    powerPreference: 'high-performance',
+    stencil: false,
+  });
+  // A 2x buffer on a wide display is over 5 megapixels, and the post chain
+  // touches every one of them several times. 1.7 is indistinguishable here.
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO.high));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.20;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x111319);
+  scene.fog = new THREE.FogExp2(0x15171e, 0.0215);
+
+  camera = new THREE.PerspectiveCamera(46, window.innerWidth / window.innerHeight, 0.1, 200);
+  camera.position.set(0, 9, 12);
+
+  rig = new CameraRig(camera, canvas, { shake: settings.shake });
+  rig.faceSide(0, { instant: true });
+
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    hud.banner('THE LIGHT FAILED', 'reload the causeway', 6);
+  });
+}
+
+async function loadTextures() {
+  const loader = new THREE.TextureLoader();
+  const jobs = [];
+  const push = (key, url, into, opts = {}) => {
+    jobs.push({ key, url, into, opts });
+  };
+
+  for (const [key, url] of Object.entries(TEXTURE)) push(key, url, 'world');
+  for (const [key, url] of Object.entries(VFX_SHEET)) push(key, url, 'vfx');
+
+  let done = 0;
+  const total = jobs.length;
+  const pieceTex = {};
+
+  await Promise.all(jobs.map(({ key, url, into }) => new Promise((resolve) => {
+    loader.load(url, (tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      if (into === 'piece' || into === 'shadow') {
+        tex.generateMipmaps = true;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        const id = key.replace('__shadow', '');
+        pieceTex[id] = pieceTex[id] || {};
+        pieceTex[id][into === 'piece' ? 'map' : 'shadow'] = tex;
+      } else if (into === 'vfx') {
+        plates[key] = tex;
+      } else {
+        textures[key] = tex;
+      }
+      done++;
+      hud.progress(0.06 + (done / total) * 0.64, `hauling ${key.replace(/_/g, ' ')}`);
+      resolve();
+    }, undefined, () => {
+      done++;
+      console.warn(`[bbg] missing asset: ${url}`);
+      resolve();
+    });
+  })));
+
+  Object.assign(textures, pieceTex);
+}
+
+// ── board <-> rigs ────────────────────────────────────────────────
+function squareAt(worldPos) {
+  const f = Math.round(worldPos.x / TILE + 3.5);
+  const r = Math.round(3.5 - worldPos.z / TILE);
+  if (f < 0 || f > 7 || r < 0 || r > 7) return -1;
+  return (r << 3) | f;
+}
+
+function rebuildRigs() {
+  factory.clear();
+  state.rigs.clear();
+  for (let i = 0; i < 64; i++) {
+    const p = state.game.board[i];
+    if (!p) continue;
+    const r = factory.create(p.color, p.type, i, state.nextId++);
+    state.rigs.set(i, r);
+  }
+}
+
+function kingRig(side) {
+  for (const r of state.rigs.values()) if (r.type === KING && r.side === side) return r;
+  return null;
+}
+
+function worldOfSquare(sq, out = _w) {
+  tileToWorld(sq, out);
+  return out;
+}
+
+// ── settings ──────────────────────────────────────────────────────
+function onSetting(key, value) {
+  settings[key] = value;
+  switch (key) {
+    case 'gore':
+      vfx.setGore(value);
+      if (value === 0) arena.clearBlood();
+      break;
+    case 'quality':
+      applyQuality(value);
+      break;
+    case 'shake':
+      rig.setShakeEnabled(value);
+      break;
+    case 'volume':
+      SFX.setMasterVolume(value);
+      break;
+    case 'music':
+      music.setVolume(value);
+      break;
+  }
+}
+
+function applyQuality(q) {
+  perf.scale = 1;
+  perf.cooldown = 1.5;
+  const pr = Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO[q] ?? 1.7);
+  renderer.setPixelRatio(pr);
+  renderer.shadowMap.enabled = q !== 'low';
+  post.setQuality(q);
+  post.setSize(window.innerWidth, window.innerHeight, pr);
+  arena.setPixelRatio(pr);
+  vfx.setPixelRatio(pr);
+  const S = q === 'high' ? 2048 : q === 'medium' ? 1024 : 512;
+  arena.keyLight.shadow.mapSize.set(S, S);
+  if (arena.keyLight.shadow.map) {
+    arena.keyLight.shadow.map.dispose();
+    arena.keyLight.shadow.map = null;
+  }
+}
+
+function toggleMute() {
+  settings.muted = !settings.muted;
+  SFX.setMuted(settings.muted);
+  music.setMuted(settings.muted);
+  hud.whisper(settings.muted ? 'the causeway goes quiet' : 'the bells return', 1.4);
+}
+
+// ── game flow ─────────────────────────────────────────────────────
+async function onStart(side, level) {
+  state.playerSide = side;
+  state.level = level;
+  await SFX.init();
+  SFX.setMasterVolume(settings.volume);
+  await music.unlock();
+  startGame();
+}
+
+function startGame() {
+  state.game = Chess.createGame();
+  state.sanList.length = 0;
+  state.undoStack.length = 0;
+  state.kills = 0; state.losses = 0;
+  state.souls = [0, 0];
+  state.selected = -1;
+  state.over = false;
+  state.busy = false;
+  state.lastMove = null;
+  state.started = true;
+  state.cursor = -1;
+  state.usingKeyboard = false;
+  arena.setHoverSquare(-1);
+
+  arena.clearBlood();
+  arena.clearTileStates(false);
+  vfx.clear();
+  rebuildRigs();
+  hud.resetLedgers();
+  hud.clearBanner();
+  hud.setTurn(state.game.turn, false);
+  rig.faceSide(state.playerSide);
+
+  ensureWorker();
+  updateMusic();
+  SFX.play('board_ignite');
+  SFX.play('check_toll', { volume: 0.5, delay: 0.15 });
+  hud.whisper('the bell is struck. it does not ring.', 3);
+
+  refreshLegal();
+  if (state.game.turn !== state.playerSide) queueAI();
+}
+
+function onRestart() { startGame(); }
+
+function onToTitle() {
+  state.started = false;
+  state.over = true;
+  music.stop();
+  arena.clearTileStates(false);
+}
+
+function onResign() {
+  if (!state.started || state.over) return;
+  finish({
+    verdict: 'THE OATH IS ABANDONED',
+    reason: 'RESIGNED',
+    won: false,
+    epitaph: 'You set the bell down and walked into the ash. The causeway does not mind. It has all the time there is.',
+  });
+  SFX.play('defeat_wail');
+}
+
+function refreshLegal() {
+  state.allLegal = Chess.legalMoves(state.game);
+}
+
+function updateMusic() {
+  if (!state.started) return;
+  const g = state.game;
+  const inCheck = Chess.inCheck(g, g.turn);
+  let pieces = 0, queens = 0;
+  for (const p of g.board) {
+    if (!p) continue;
+    pieces++;
+    if (p.type === QUEEN) queens++;
+  }
+  let want;
+  if (inCheck) want = 'peril';
+  else if (pieces <= 12 || queens === 0) want = 'endgame';
+  else if (g.fullmove <= 8) want = 'opening';
+  else want = 'midgame';
+  music.play(want);
+}
+
+// ── input ─────────────────────────────────────────────────────────
+function bindInput() {
+  const canvas = renderer.domElement;
+  canvas.addEventListener('pointermove', (e) => {
+    pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+    pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+    lastPointer.x = e.clientX;
+    lastPointer.y = e.clientY;
+    state.usingKeyboard = false;
+  });
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    if (hud.anyOverlayOpen) return;
+    onClick();
+  });
+}
+
+/**
+ * Pick a square from the pointer.
+ *
+ * Bodies are tall, so from a low camera a piece standing in front of a square
+ * will swallow the ray meant for the square behind it. When a piece is selected
+ * we therefore prefer whichever candidate is actually a legal destination.
+ */
+function pickSquare() {
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(factory.hitboxes, false);
+  let pieceSq = -1;
+  if (hits.length) {
+    const r = hits[0].object.userData.rig;
+    if (r && r.alive) pieceSq = r.square;
+  }
+  const tileHit = raycaster.intersectObject(arena.tiles, false);
+  const tileSq = tileHit.length ? tileHit[0].instanceId : -1;
+
+  if (pieceSq >= 0 && tileSq >= 0 && pieceSq !== tileSq && state.selected >= 0) {
+    const pieceLegal = state.legalFromSelected.some((m) => m.to === pieceSq);
+    const tileLegal = state.legalFromSelected.some((m) => m.to === tileSq);
+    if (tileLegal && !pieceLegal) return tileSq;
+  }
+  if (pieceSq >= 0) return pieceSq;
+  return tileSq;
+}
+
+function onClick() {
+  if (!state.started || state.over || state.busy) return;
+  if (state.game.turn !== state.playerSide) return;
+  const sq = pickSquare();
+  if (sq < 0) { deselect(); return; }
+  state.usingKeyboard = false;
+  state.cursor = sq;
+  actOnSquare(sq);
+}
+
+function actOnSquare(sq) {
+  if (sq < 0) { deselect(); return; }
+
+  if (state.selected >= 0) {
+    const move = state.legalFromSelected.find((m) => m.to === sq);
+    if (move) {
+      const chosen = move.promotion ? null : move;
+      deselect();
+      if (chosen) { void takeTurn(chosen); }
+      else { void promoteThenMove(sq); }
+      return;
+    }
+  }
+
+  const piece = state.game.board[sq];
+  if (piece && piece.color === state.playerSide) {
+    select(sq);
+  } else if (state.selected >= 0) {
+    SFX.play('illegal_move');
+    const r = state.rigs.get(state.selected);
+    if (r) r.flinch(0.4);
+    deselect();
+  }
+}
+
+async function promoteThenMove(toSquare) {
+  const opts = state.allLegal.filter((m) => m.to === toSquare && m.promotion && state.rigs.get(m.from));
+  const type = await hud.askPromotion(state.playerSide);
+  const move = opts.find((m) => m.promotion === type) || opts[0];
+  if (move) void takeTurn(move);
+}
+
+function select(sq) {
+  state.selected = sq;
+  state.legalFromSelected = state.allLegal.filter((m) => m.from === sq);
+  arena.clearTileStates(true);
+  arena.setTileState(sq, 1, 0, 0, lastMoveWeight(sq));
+  if (settings.hints) {
+    for (const m of state.legalFromSelected) {
+      const isCapture = !!m.captured;
+      arena.setTileState(m.to, 0, isCapture ? 0 : 1, isCapture ? 1 : 0, lastMoveWeight(m.to));
+    }
+  }
+  for (const r of state.rigs.values()) r.setSelected(false);
+  const r = state.rigs.get(sq);
+  if (r) { r.setSelected(true); SFX.play('piece_lift', { rate: 0.92 + Math.random() * 0.16 }); }
+}
+
+function deselect() {
+  state.selected = -1;
+  state.legalFromSelected = [];
+  arena.clearTileStates(true);
+  for (const r of state.rigs.values()) r.setSelected(false);
+}
+
+function lastMoveWeight(sq) {
+  const lm = state.lastMove;
+  if (!lm) return 0;
+  return sq === lm.from ? 0.5 : sq === lm.to ? 0.9 : 0;
+}
+
+// ── turns ─────────────────────────────────────────────────────────
+async function takeTurn(move) {
+  if (state.busy || state.over) return;
+  state.busy = true;
+  hud.clearBanner();
+  state.hintMove = null;
+  try {
+    await playMove(move);
+  } finally {
+    state.busy = false;
+  }
+  if (state.over) return;
+  refreshLegal();
+  updateMusic();
+  hud.setTurn(state.game.turn, state.game.turn !== state.playerSide);
+  if (state.game.turn !== state.playerSide) queueAI();
+}
+
+/**
+ * Applies the move to the authoritative simulation immediately, then plays the
+ * presentation. Nothing downstream may derive a gameplay outcome from a visual.
+ */
+async function playMove(move) {
+  const mover = state.rigs.get(move.from);
+  const victimSquare = move.captured ? (move.capturedSquare ?? move.to) : -1;
+  const victim = victimSquare >= 0 ? state.rigs.get(victimSquare) : null;
+
+  let rookFrom = -1, rookTo = -1, rookRig = null;
+  if (move.castle) {
+    const rank = move.color === 0 ? 0 : 56;
+    if (move.castle === 'K') { rookFrom = rank + 7; rookTo = rank + 5; }
+    else { rookFrom = rank + 0; rookTo = rank + 3; }
+    rookRig = state.rigs.get(rookFrom);
+  }
+
+  const undo = Chess.makeMove(state.game, move);
+  state.undoStack.push(undo);
+  state.sanList.push(move.san);
+  state.lastMove = { from: move.from, to: move.to };
+
+  state.rigs.delete(move.from);
+  if (victim) state.rigs.delete(victimSquare);
+  state.rigs.set(move.to, mover);
+  if (rookRig) { state.rigs.delete(rookFrom); state.rigs.set(rookTo, rookRig); }
+
+  arena.clearTileStates(false);
+  arena.setTileState(move.from, 0, 0, 0, 0.5);
+  arena.setTileState(move.to, 0, 0, 0, 0.9);
+  hud.setMoveList(state.sanList);
+
+  if (!mover) return;   // defensive: desync would be a bug, not a crash
+
+  if (victim) await presentKill(mover, victim, move);
+  else await presentTravel(mover, move);
+
+  if (rookRig) await presentCastle(rookRig, rookTo);
+  if (move.promotion) await presentPromotion(mover, move);
+
+  await presentAftermath(move);
+}
+
+function gaitVolume(rig) { return 0.5 + rig.def.weight * 0.5; }
+
+async function presentTravel(mover, move) {
+  const style = mover.type;
+  const leaps = style === KNIGHT;
+
+  await mover.moveTo(move.to, {
+    // a leap has two beats that matter: leaving the stone, and hitting it
+    onLaunch: () => {
+      SFX.play('move_gallop', { volume: 0.95, rate: 0.94 + Math.random() * 0.14 });
+      vfx.dust(mover.root.position, 1.0);
+      rig.shake(0.10);
+    },
+    onLand: () => {
+      SFX.play('piece_place', { volume: 1, rate: 0.78 + Math.random() * 0.12 });
+      SFX.play('hitstop_thud', { volume: 0.5, delay: 0.01 });
+      worldOfSquare(move.to, _w);
+      vfx.dust(_w, 1.7);
+      vfx.shockwave(_w, { color: mover.faction.ember, from: 0.18, to: 1.1, duration: 0.34 });
+      rig.shake(0.26);
+    },
+    onStep: () => {
+      SFX.play(style === ROOK ? 'castle_stone' : 'move_slide', {
+        volume: gaitVolume(mover) * 0.8,
+        rate: 0.9 + Math.random() * 0.25,
+      });
+      if (mover.def.weight > 0.8) {
+        vfx.dust(mover.root.position, 0.5);
+        rig.shake(0.06);
+      }
+    },
+  });
+
+  if (!leaps) {
+    SFX.play('piece_place', { volume: gaitVolume(mover), rate: 0.9 + Math.random() * 0.2 });
+    vfx.dust(worldOfSquare(move.to), 0.5 + mover.def.weight);
+    if (mover.def.weight > 0.8) rig.shake(0.12);
+  }
+  if (move.enPassant) SFX.play('enpassant_whisper');
+}
+
+async function presentKill(attacker, victim, move) {
+  const rite = KILL_RITE[move.piece];
+  const faction = victim.faction;
+
+  arena.setTileState(victim.square, 0, 0, 1, 0);
+  vfx.plate('enemy-attack-telegraph', worldOfSquare(victim.square, _w).setY(0.16), {
+    flat: true, duration: TIMING.windup + TIMING.strike, from: 0.9, to: 1.5, color: 0x8d1c22,
+  });
+  SFX.play('piece_lift', { volume: 0.8, rate: 0.85 });
+  SFX.play('chain_rattle', { volume: 0.5, delay: 0.06 });
+
+  let deathDone = Promise.resolve();
+
+  const strikeDone = attacker.strike(victim.square, {
+    onContact: () => {
+      // ── authoritative contact: exactly once, here ──────────────
+      worldOfSquare(victim.square, _w).setY(victim.def.height * 0.52);
+      _dir.copy(_w).sub(attacker.root.position).setY(0).normalize();
+
+      hitstop(TIMING.hitstop * (0.7 + rite.shake));
+      rig.shake(rite.shake * 1.35);
+      rig.focusOn(_w, { weight: 0.55, push: 1.9, hold: 1.1 });
+      arena.pulseGore(1.1 * rite.blood);
+      post.pulseBlood(Math.min(1, 0.55 * rite.blood));
+
+      vfx.plate(rite.vfx, _w, { duration: 0.5, from: 0.5, to: 2.6 * (0.7 + rite.shake) });
+      vfx.butcher(_w, _dir, faction, rite.blood);
+      arena.stainTile(victim.square, 0.8 + rite.blood * 0.7, faction.blood, Math.random());
+
+      SFX.play(rite.sfx, { volume: 1 });
+      SFX.play('hitstop_thud', { volume: 0.9 });
+      // Two wet layers, spread out. Stacking four inside 110ms built a bright
+      // plateau that read as one long hiss instead of a body coming apart.
+      if (settings.gore > 0) {
+        SFX.play('bone_crunch', { volume: 0.85, delay: 0.04, rate: 0.85 + Math.random() * 0.3 });
+        SFX.play(settings.gore === 2 ? 'gore_burst' : 'blood_splat',
+          { volume: 0.62, delay: 0.16, rate: 0.9 + Math.random() * 0.2 });
+      }
+
+      // screen-space smear where it happened
+      _w2.copy(_w).project(camera);
+      hud.splat(_w2.x, _w2.y, rite.blood);
+      hud.deathCry(victim.def.sprite);
+
+      music.duck(0.45, 1.6);
+
+      const heavy = victim.def.weight > 0.8;
+      SFX.play(heavy ? 'death_collapse' : victim.type === KNIGHT ? 'death_gurgle' : 'death_shriek', {
+        volume: 0.9, delay: 0.13, rate: 0.85 + Math.random() * 0.3,
+      });
+
+      deathDone = victim.die({
+        dir: (Math.random() - 0.5) * 2,
+        keepBody: settings.gore > 0,
+        onCollapsed: () => {
+          SFX.play('bone_settle', { volume: 0.7, rate: 0.9 + Math.random() * 0.2 });
+          vfx.goreChunks(victim.root.position, _dir, 0.6 * rite.blood);
+          arena.stainTile(victim.square, 0.5, faction.blood, Math.random());
+          rig.shake(0.18);
+        },
+        onGone: () => {
+          SFX.play('soul_rise', { volume: 0.7 });
+          worldOfSquare(victim.square, _w).setY(0.3);
+          vfx.soulRise(_w, faction.rimLight, 1);
+        },
+      });
+
+      // ledger
+      const loser = victim.side;
+      if (loser === state.playerSide) state.losses++; else state.kills++;
+      state.souls[1 - loser] += Chess.pieceValue(victim.type) || 1;
+      hud.addGrave(loser, victim.type, state.souls[1 - loser]);
+    },
+  });
+
+  await strikeDone;
+  await deathDone;
+  factory.retire(victim, { keepBody: settings.gore > 0 });
+  arena.setTileState(victim.square, 0, 0, 0, 0);
+
+  // claim the square
+  await attacker.moveTo(move.to, {
+    onStep: () => SFX.play('move_slide', { volume: 0.5, rate: 1.05 }),
+  });
+  SFX.play('piece_place', { volume: gaitVolume(attacker) });
+  vfx.dust(worldOfSquare(move.to), 0.7);
+}
+
+async function presentCastle(rookRig, rookTo) {
+  SFX.play('castle_stone', { volume: 0.95 });
+  rig.shake(0.16);
+  await rookRig.moveTo(rookTo, {
+    onStep: () => vfx.dust(rookRig.root.position, 0.8),
+  });
+  vfx.dust(worldOfSquare(rookTo), 1.2);
+  SFX.play('piece_place', { volume: 0.9, rate: 0.8 });
+  hud.whisper('the walls close around the crown', 2);
+}
+
+async function presentPromotion(pawnRig, move) {
+  worldOfSquare(move.to, _w).setY(0.4);
+  SFX.play('promote_ritual', { volume: 1 });
+  music.duck(0.5, 2.2);
+  vfx.plate('world-pickup-aura', _w, { duration: 1.1, from: 0.4, to: 3.0, color: 0xffb066 });
+  vfx.shockwave(worldOfSquare(move.to), { color: 0xffc07a, to: 2.8, duration: 0.9 });
+  vfx.emberBurst(_w, pawnRig.faction.ember, 2);
+  rig.focusOn(_w, { weight: 0.6, push: 2.2, hold: 1.6 });
+  hud.banner('SWORN ANEW', 'the footman is remade', 2.2);
+
+  await pawnRig.dissolveOut();
+  const side = pawnRig.side;
+  factory.remove(pawnRig);
+
+  const nu = factory.create(side, move.promotion, move.to, state.nextId++);
+  state.rigs.set(move.to, nu);
+  SFX.play('soul_rise', { volume: 0.8 });
+  await nu.spawn();
+  vfx.emberBurst(worldOfSquare(move.to, _w).setY(0.5), FACTIONS[side].ember, 1.4);
+}
+
+async function presentAftermath(move) {
+  const g = state.game;
+  const status = Chess.gameStatus(g);
+  const defender = g.turn;
+
+  if (status.over) {
+    await presentEnding(status, move);
+    return;
+  }
+
+  if (Chess.inCheck(g, defender)) {
+    const k = kingRig(defender);
+    SFX.play('check_toll', { volume: 1 });
+    music.duck(0.5, 1.8);
+    arena.setTileState(Chess.kingSquare(g, defender), 0, 0, 1, 0);
+    if (k) {
+      k.hitFlash = 1;
+      worldOfSquare(k.square, _w).setY(k.def.height * 0.6);
+      vfx.plate('targeting-marks', _w, { duration: 0.7, from: 0.8, to: 2.2, color: 0xd41f2c });
+      rig.shake(0.3);
+      post.pulseBlood(0.3);
+      await k.flinch(1);
+    }
+    hud.banner('CHECK', defender === state.playerSide ? 'your crown is answered for' : 'their crown is answered for', 1.5);
+  }
+}
+
+async function presentEnding(status, move) {
+  state.over = true;
+  const g = state.game;
+
+  if (status.reason === 'checkmate') {
+    const loserSide = g.turn;
+    const k = kingRig(loserSide);
+    music.duck(0.25, 5);
+    SFX.play('checkmate_bell', { volume: 1 });
+    hud.banner('CHECKMATE', '', 2.6);
+    rig.shake(0.9);
+    post.pulseBlood(0.8);
+    arena.pulseGore(2.2);
+
+    if (k) {
+      worldOfSquare(k.square, _w).setY(k.def.height * 0.55);
+      rig.focusOn(_w, { weight: 0.75, push: 3.2, hold: 4 });
+      hitstop(0.4);
+      await sleep(0.45);
+
+      _dir.set(Math.random() - 0.5, 0, Math.random() - 0.5).normalize();
+      vfx.plate('sanctum-swordfire', _w, { duration: 0.9, from: 0.6, to: 3.6 });
+      vfx.butcher(_w, _dir, k.faction, 2);
+      arena.stainTile(k.square, 2, k.faction.blood, Math.random());
+      SFX.play('capture_slash', { volume: 1 });
+      SFX.play('bone_crunch', { volume: 1, delay: 0.04 });
+      SFX.play(loserSide === state.playerSide ? 'death_shriek' : 'death_gurgle', { volume: 1, delay: 0.08 });
+      hud.deathCry(k.def.sprite);
+      hud.splat(0, -0.1, 2);
+
+      await k.die({
+        dir: (Math.random() - 0.5) * 2,
+        keepBody: settings.gore > 0,
+        onCollapsed: () => { rig.shake(0.5); SFX.play('death_collapse', { volume: 1 }); },
+        onGone: () => { vfx.soulRise(_w, k.faction.rimLight, 2.4); SFX.play('soul_rise'); },
+      });
+      factory.retire(k, { keepBody: settings.gore > 0 });
+      state.rigs.delete(k.square);
+
+      // The crown goes in the ledger like everything else on this causeway.
+      if (loserSide === state.playerSide) state.losses++; else state.kills++;
+      state.souls[1 - loserSide] += Chess.pieceValue(KING) || 10;
+      hud.addGrave(loserSide, KING, state.souls[1 - loserSide]);
+    }
+
+    const playerWon = loserSide !== state.playerSide;
+    SFX.play(playerWon ? 'victory_toll' : 'defeat_wail', { volume: 1, delay: 0.2 });
+    music.play('endgame', { fade: 3 });
+    await sleep(1.1);
+    finish({
+      verdict: playerWon ? 'THE BELL IS YOURS' : 'THE OATH IS BROKEN',
+      reason: 'CHECKMATE',
+      won: playerWon,
+      epitaph: playerWon
+        ? 'You put their crown into the flagstones. The silence changes hands. It will not stay changed.'
+        : 'Your crown is in the flagstones. Something else holds the silence now, and holds it exactly as badly.',
+    });
+    return;
+  }
+
+  const reasons = {
+    stalemate: ['NOTHING MOVES', 'Neither host can do anything worse to the other. This is not peace. It is only the end of options.'],
+    'fifty-move': ['THE LEDGER CLOSES', 'Fifty tolls without blood or advance. The causeway rules it finished and files it away.'],
+    threefold: ['THE SAME THREE TIMES', 'The board arrived at itself three times. Even the dead notice a loop eventually.'],
+    'insufficient-material': ['NOTHING LEFT TO KILL WITH', 'What remains cannot finish what it started. It will stand here regardless.'],
+  };
+  const [verdict, epitaph] = reasons[status.reason] || ['THE DUEL ENDS', 'It ends the way these things end.'];
+  SFX.play('stalemate_drone', { volume: 0.9 });
+  music.play('endgame', { fade: 3 });
+  hud.banner(verdict, '', 3);
+  await sleep(1.2);
+  finish({ verdict, reason: (status.reason || 'draw').toUpperCase().replace('-', ' '), won: null, epitaph });
+}
+
+function finish({ verdict, reason, won, epitaph }) {
+  state.over = true;
+  deselect();
+  hud.gameOver({
+    verdict, reason, epitaph, won,
+    kills: state.kills, losses: state.losses,
+    moves: Math.ceil(state.sanList.length / 2),
+  });
+}
+
+// ── the opposing choir ────────────────────────────────────────────
+function ensureWorker() {
+  if (worker) return worker;
+  try {
+    worker = new Worker(new URL('./chess/ai.worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (e) => {
+      const msg = e.data;
+      if (!msg || msg.id !== workerReq) return;
+      if (msg.type === 'info') {
+        hud.setEval(msg.evalCp, null, state.playerSide);
+      } else if (msg.type === 'bestmove') {
+        const p = workerPending;
+        workerPending = null;
+        if (p) p(msg);
+      }
+    };
+    worker.onerror = (err) => {
+      console.warn('[bbg] search worker failed, falling back', err.message);
+      worker = null;
+      const p = workerPending;
+      workerPending = null;
+      if (p) p(null);
+    };
+  } catch (err) {
+    console.warn('[bbg] no worker available, falling back', err);
+    worker = null;
+  }
+  return worker;
+}
+
+function askEngine(level, movetimeMs) {
+  const w = ensureWorker();
+  if (!w) return Promise.resolve(null);
+  const id = ++workerReq;
+  return new Promise((resolve) => {
+    workerPending = resolve;
+    w.postMessage({ type: 'search', id, fen: Chess.toFEN(state.game), level, movetimeMs });
+    setTimeout(() => {
+      if (workerPending === resolve) { workerPending = null; resolve(null); }
+    }, movetimeMs * 3 + 4000);
+  });
+}
+
+/** If the worker dies we still have to play a move. Prefer the best capture. */
+function fallbackMove() {
+  const moves = Chess.legalMoves(state.game);
+  if (!moves.length) return null;
+  let best = moves[0], bestScore = -Infinity;
+  for (const m of moves) {
+    let s = Math.random();
+    if (m.captured) s += 4 + Chess.pieceValue(m.captured) * 2;
+    if (m.promotion === QUEEN) s += 8;
+    best = s > bestScore ? (bestScore = s, m) : best;
+  }
+  return best;
+}
+
+async function queueAI() {
+  if (state.over || !state.started || state.autopilot) return;
+  hud.setTurn(state.game.turn, true);
+  await sleep(0.35 + Math.random() * 0.3);
+  if (state.over || !state.started) return;
+
+  const res = await askEngine(state.level, MOVETIME[state.level] || 900);
+  if (state.over || !state.started) return;
+
+  let move = null;
+  if (res && res.uci) {
+    move = Chess.moveFromUci(state.game, res.uci);
+    hud.setEval(res.evalCp, res.mateIn, state.playerSide);
+  }
+  if (!move) move = fallbackMove();
+  hud.setTurn(state.game.turn, false);
+  if (!move) { refreshLegal(); return; }
+  await takeTurn(move);
+}
+
+// ── undo / hint ───────────────────────────────────────────────────
+function onUndo() {
+  if (!state.started || state.busy || state.over) return;
+  if (state.undoStack.length < 2) { SFX.play('ui_deny'); return; }
+  for (let i = 0; i < 2; i++) {
+    const u = state.undoStack.pop();
+    Chess.unmakeMove(state.game, u);
+    state.sanList.pop();
+  }
+  state.lastMove = null;
+  deselect();
+  rebuildRigs();
+  hud.setMoveList(state.sanList);
+  hud.setTurn(state.game.turn, false);
+  refreshLegal();
+  updateMusic();
+  SFX.play('enpassant_whisper', { volume: 0.7 });
+  hud.whisper('the causeway takes it back. it always does.', 2.2);
+}
+
+async function onHint() {
+  if (!state.started || state.busy || state.over) return;
+  if (state.game.turn !== state.playerSide) return;
+  hud.whisper('reading the omens…', 1.2);
+  SFX.play('ui_click');
+  const res = await askEngine(5, 700);
+  const move = res && res.uci ? Chess.moveFromUci(state.game, res.uci) : fallbackMove();
+  if (!move) return;
+  state.hintMove = move;
+  arena.setTileState(move.from, 1, 0, 0, lastMoveWeight(move.from));
+  arena.setTileState(move.to, 0, 1, 0, lastMoveWeight(move.to));
+  worldOfSquare(move.to, _w).setY(0.2);
+  vfx.plate('targeting-marks', _w, { flat: true, duration: 1.4, from: 0.7, to: 1.6, color: 0xffc07a });
+  SFX.play('soul_rise', { volume: 0.5 });
+  hud.whisper(`the omens say ${move.san}`, 2.6);
+}
+
+// ── frame ─────────────────────────────────────────────────────────
+function hitstop(seconds) {
+  hitstopTimer = Math.max(hitstopTimer, seconds);
+}
+
+function sleep(seconds) {
+  return new Promise((r) => setTimeout(r, seconds * 1000));
+}
+
+const RANK_NAME = { p: 'PAWN', n: 'KNIGHT', b: 'BISHOP', r: 'ROOK', q: 'QUEEN', k: 'KING' };
+
+/**
+ * Keyboard play. The cursor is a real board square, so arrows step files and
+ * ranks from the PLAYER'S point of view no matter where the camera is.
+ */
+function moveCursor(dFile, dRank) {
+  if (!state.started || state.over) return;
+  if (state.cursor < 0) {
+    // start somewhere useful: the selected piece, the last move, or the home rank
+    state.cursor = state.selected >= 0 ? state.selected
+      : state.lastMove ? state.lastMove.to
+      : (state.playerSide === 0 ? 4 : 60);
+  } else {
+    // Flip the axes when playing Black so "up" always means "forward".
+    const sign = state.playerSide === 0 ? 1 : -1;
+    let f = (state.cursor & 7) + dFile * sign;
+    let r = (state.cursor >> 3) + dRank * sign;
+    f = Math.max(0, Math.min(7, f));
+    r = Math.max(0, Math.min(7, r));
+    state.cursor = (r << 3) | f;
+  }
+  state.usingKeyboard = true;
+  arena.setHoverSquare(state.cursor);
+  SFX.play('ui_hover', { volume: 0.35, rate: 1.15 });
+}
+
+/** Enter / Space: select what the cursor is on, or play the move to it. */
+function confirmCursor() {
+  if (!state.started || state.over || state.busy) return;
+  if (state.game.turn !== state.playerSide) return;
+  if (state.cursor < 0) { moveCursor(0, 0); return; }
+  actOnSquare(state.cursor);
+}
+
+function cancelCursor() {
+  if (state.selected >= 0) { deselect(); SFX.play('ui_back', { volume: 0.5 }); }
+}
+
+function updateHover() {
+  // The keyboard cursor is the player's place on the board: it stays put while
+  // the opponent thinks, and only the pointer can take it away.
+  const keyCursor = state.usingKeyboard && state.cursor >= 0;
+  const off = () => {
+    hud.setCursor(''); hud.setHover(null);
+    arena.setHoverSquare(keyCursor ? state.cursor : -1);
+  };
+  if (!state.started || state.over) { off(); return; }
+  if (hud.anyOverlayOpen) { off(); return; }
+  if (state.busy) { off(); return; }
+  const sq = pickSquare();
+  if (sq < 0) { off(); return; }
+
+  if (!state.usingKeyboard) {
+    state.cursor = sq;
+    arena.setHoverSquare(sq);
+  }
+
+  // Name whatever is under the cursor, both sides, even when it is not our turn.
+  const hovered = state.rigs.get(sq);
+  if (hovered && !hovered.isCorpse) {
+    hud.setHover({
+      type: hovered.type, rank: RANK_NAME[hovered.type], side: hovered.side,
+      title: hovered.def.title, role: hovered.def.role, faction: hovered.faction.name,
+    }, lastPointer.x, lastPointer.y);
+  } else {
+    hud.setHover(null);
+  }
+
+  if (state.game.turn !== state.playerSide) { hud.setCursor(''); return; }
+  if (state.selected >= 0) {
+    const m = state.legalFromSelected.find((x) => x.to === sq);
+    if (m) { hud.setCursor(m.captured ? 'attack' : 'lock'); return; }
+  }
+  const p = state.game.board[sq];
+  if (p && p.color === state.playerSide) hud.setCursor('interact');
+  else if (state.selected >= 0) hud.setCursor('blocked');
+  else hud.setCursor('');
+}
+
+// setAnimationLoop passes (time, xrFrame) — never treat its arguments as a delta.
+function frame() {
+  stepFrame(Math.min(clock.getDelta(), 0.1));
+}
+
+function stepFrame(raw) {
+  lastRaw = raw;
+  governPerformance(raw);
+
+  if (hitstopTimer > 0) {
+    hitstopTimer -= raw;
+    timeScale = 0.06;
+  } else {
+    timeScale += (1 - timeScale) * Math.min(1, raw * 12);
+  }
+  const dt = raw * timeScale;
+  const t = clock.elapsedTime;
+
+  rig.update(raw);
+  arena.update(dt, t);
+  factory.update(dt, t, camera);
+  vfx.update(dt, camera);
+  music.update(raw);
+  updateHover();
+
+  if (window.VF && window.VF.usePost === false) {
+    renderer.setRenderTarget(null);
+    renderer.render(scene, camera);
+  } else {
+    post.render(raw);
+  }
+}
+
+function onResize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h);
+  post.setSize(w, h, renderer.getPixelRatio());
+}
+
+function onVisibility() {
+  if (document.hidden) {
+    music.setMuted(true);
+  } else {
+    music.setMuted(settings.muted);
+    SFX.resume?.();
+    clock.getDelta();
+    perf.frames = 0;
+    perf.accum = 0;
+    perf.cooldown = 1.0;
+  }
+}

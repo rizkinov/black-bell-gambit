@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Black Bell · rig viewer</title>
+<style>
+  html,body{margin:0;height:100%;background:#0a0b0e;color:#d9cfbe;
+    font:12px ui-monospace,Menlo,monospace;overflow:hidden}
+  #c{position:fixed;inset:0}
+  #ui{position:fixed;top:0;left:0;padding:10px;z-index:2;max-height:100vh;overflow:auto}
+  button{display:block;width:190px;margin:2px 0;padding:6px 8px;text-align:left;
+    background:#14161a;color:#a89e8e;border:1px solid #2a2e35;border-radius:2px;cursor:pointer;font:inherit}
+  button:hover{border-color:#e0662a;color:#f0e5d4}
+  button.on{background:#3a1d0c;border-color:#e0662a;color:#ffc79a}
+  #info{position:fixed;right:10px;top:10px;text-align:right;color:#7d7466;z-index:2;line-height:1.7}
+  #poses{position:fixed;bottom:10px;left:50%;transform:translateX(-50%);display:flex;gap:4px;z-index:2}
+  #poses button{width:auto}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="ui"></div>
+<div id="info"></div>
+<div id="poses"></div>
+<script type="module">
+import * as THREE from './vendor/three.module.js';
+import { CREATURES } from './src/gfx/characters/index.js';
+import { createCreatureMaterial, createCreatureDepthMaterial } from './src/gfx/rig.js';
+import { ROSTER, FACTIONS, PIECE_ORDER } from './src/data/manifest.js';
+
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0b0e);
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.05, 60);
+
+scene.add(new THREE.AmbientLight(0x4a5068, 1.55));
+scene.add(new THREE.HemisphereLight(0x5d6a85, 0x201814, 0.95));
+const key = new THREE.DirectionalLight(0xffe6cc, 2.9);
+key.position.set(3, 5, 4); key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.left = -2; key.shadow.camera.right = 2;
+key.shadow.camera.top = 3; key.shadow.camera.bottom = -1;
+key.shadow.bias = -0.0012;
+scene.add(key);
+const fill = new THREE.PointLight(0x86e2ff, 1.5, 16, 2); fill.position.set(-3.2, 1.8, -2.4); scene.add(fill);
+const ember = new THREE.PointLight(0xff7a2e, 2.0, 12, 2); ember.position.set(2.8, 1.2, 2.6); scene.add(ember);
+const back = new THREE.DirectionalLight(0x9fc4ff, 0.85); back.position.set(-2.5, 3, -4); scene.add(back);
+
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(3, 40).rotateX(-Math.PI / 2),
+  new THREE.MeshStandardMaterial({ color: 0x5f574e, roughness: 1 }),
+);
+ground.receiveShadow = true;
+scene.add(ground);
+const grid = new THREE.GridHelper(4, 8, 0x3a3d44, 0x22252a);
+grid.position.y = 0.002;
+scene.add(grid);
+
+// ── roster ────────────────────────────────────────────────────────
+const entries = [];
+for (const f of FACTIONS) {
+  for (const t of PIECE_ORDER) {
+    const def = ROSTER[f.id][t];
+    entries.push({ id: def.sprite, title: def.title, faction: f, height: def.height, type: t });
+  }
+}
+
+let current = null;
+let mixerBones = null;
+const ui = document.getElementById('ui');
+const info = document.getElementById('info');
+
+function show(entry) {
+  if (current) {
+    scene.remove(current.mesh);
+    current.mesh.geometry.dispose();
+    current.mat.dispose();
+    current.depth.dispose();
+  }
+  const make = CREATURES[entry.id];
+  if (!make) { info.textContent = `no builder for ${entry.id}`; current = null; return; }
+
+  const rig = make({ height: entry.height });
+  const mat = createCreatureMaterial(entry.faction, { height: entry.height });
+  const depth = createCreatureDepthMaterial(mat.userData.u);
+  const mesh = new THREE.SkinnedMesh(rig.geometry, mat);
+  mesh.add(rig.rootBone);
+  mesh.bind(rig.skeleton);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.customDepthMaterial = depth;
+  scene.add(mesh);
+
+  current = { mesh, mat, depth, rig, entry };
+  mixerBones = rig.bones;
+
+  const bb = rig.geometry.boundingBox;
+  info.innerHTML = `<b>${entry.title}</b><br>${entry.id}<br>` +
+    `${rig.triangles} tris · ${rig.skeleton.bones.length} bones<br>` +
+    `h ${(bb.max.y - bb.min.y).toFixed(3)} · w ${rig.width.toFixed(3)} · d ${rig.depth.toFixed(3)}<br>` +
+    `sockets: ${[...rig.sockets.keys()].join(', ')}<br>` +
+    `<span style="color:#e0662a">${entry.faction.name}</span>`;
+
+  for (const btn of ui.children) btn.classList.toggle('on', btn.dataset.id === entry.id);
+  camera.position.set(entry.height * 1.15, entry.height * 0.82, entry.height * 1.5);
+}
+
+for (const e of entries) {
+  const btn = document.createElement('button');
+  btn.textContent = `${e.type.toUpperCase()}  ${e.title}`;
+  btn.dataset.id = e.id;
+  btn.onclick = () => show(e);
+  ui.appendChild(btn);
+}
+
+// ── pose tests ────────────────────────────────────────────────────
+let pose = 'idle';
+for (const p of ['idle', 'walk', 'windup', 'strike', 'hurt', 'death', 'dissolve', 'tpose']) {
+  const btn = document.createElement('button');
+  btn.textContent = p;
+  btn.onclick = () => { pose = p; for (const x of btn.parentNode.children) x.classList.toggle('on', x === btn); };
+  document.getElementById('poses').appendChild(btn);
+}
+
+function applyPose(t) {
+  if (!mixerBones) return;
+  const B = (n) => mixerBones.get(n);
+  for (const [, bone] of mixerBones) bone.rotation.set(0, 0, 0);
+  if (current) current.mat.userData.u.uDissolve.value = 0;
+  const set = (n, x, y, z) => { const b = B(n); if (b) b.rotation.set(x, y || 0, z || 0); };
+
+  if (pose === 'tpose') return;
+  if (pose === 'idle') {
+    const s = Math.sin(t * 1.4), c = Math.cos(t * 1.4);
+    set('spine', 0.02 + s * 0.02, s * 0.03, 0);
+    set('chest', -0.02 + c * 0.015, 0, 0);
+    set('head', s * 0.03, Math.sin(t * 0.6) * 0.18, 0);
+    set('shoulderL', 0.1, 0, -0.20 - s * 0.03);
+    set('shoulderR', 0.1, 0, 0.20 + s * 0.03);
+    set('elbowL', 0.35, 0, 0); set('elbowR', 0.35, 0, 0);
+    set('hips', 0, 0, s * 0.012);
+  } else if (pose === 'walk') {
+    const s = Math.sin(t * 5), c = Math.cos(t * 5);
+    set('hipL', s * 0.6, 0, 0); set('kneeL', Math.max(0, -s) * 0.8, 0, 0);
+    set('hipR', -s * 0.6, 0, 0); set('kneeR', Math.max(0, s) * 0.8, 0, 0);
+    set('shoulderL', -s * 0.5, 0, -0.2); set('shoulderR', s * 0.5, 0, 0.2);
+    set('spine', 0.05, c * 0.06, 0);
+    if (current) current.mesh.position.y = Math.abs(Math.sin(t * 5)) * 0.02;
+  } else if (pose === 'windup') {
+    set('spine', -0.22, -0.35, 0);
+    set('chest', -0.15, -0.25, 0);
+    set('shoulderR', -1.9, 0.3, 0.45);
+    set('elbowR', 0.9, 0, 0);
+    set('shoulderL', 0.3, 0, -0.5);
+    set('hipL', -0.2); set('hipR', 0.25); set('kneeL', 0.35);
+  } else if (pose === 'strike') {
+    set('spine', 0.3, 0.45, 0);
+    set('chest', 0.2, 0.3, 0);
+    set('shoulderR', 0.95, -0.35, 0.2);
+    set('elbowR', 0.15, 0, 0);
+    set('shoulderL', -0.3, 0, -0.7);
+    set('hipL', 0.5); set('kneeL', -0.15); set('hipR', -0.35); set('kneeR', 0.7);
+  } else if (pose === 'hurt') {
+    const d = Math.exp(-((t * 2) % 2) * 4);
+    set('spine', -0.3 * d, 0, 0.12 * d);
+    set('chest', -0.2 * d, 0, 0);
+    set('head', -0.35 * d, 0, 0.2 * d);
+    set('shoulderL', 0.5 * d, 0, -0.6); set('shoulderR', 0.5 * d, 0, 0.6);
+  } else if (pose === 'death' || pose === 'dissolve') {
+    const k = Math.min(1, ((t * 0.5) % 3) / 1.5);
+    set('hips', 0.2 * k, 0, 0);
+    set('spine', 0.5 * k, 0, 0.3 * k);
+    set('chest', 0.35 * k, 0, 0.2 * k);
+    set('head', -0.6 * k, 0.3 * k, 0.4 * k);
+    set('hipL', -1.5 * k, 0, 0.2 * k); set('kneeL', 2.0 * k);
+    set('hipR', -1.1 * k, 0, -0.2 * k); set('kneeR', 1.6 * k);
+    set('shoulderL', 0.9 * k, 0, -0.9 * k); set('shoulderR', 0.8 * k, 0, 0.9 * k);
+    if (current) {
+      current.mesh.position.y = -0.02 * k;
+      current.mesh.rotation.z = 0.25 * k;
+      if (pose === 'dissolve') current.mat.userData.u.uDissolve.value = Math.min(1, ((t * 0.4) % 2));
+    }
+  }
+  if (pose !== 'walk' && pose !== 'death' && pose !== 'dissolve' && current) {
+    current.mesh.position.y = 0; current.mesh.rotation.z = 0;
+  }
+}
+
+// ── orbit ─────────────────────────────────────────────────────────
+let yaw = 0.55, pitch = 0.28, dist = 3, drag = null, autoSpin = false;
+canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY }; autoSpin = false; });
+addEventListener('pointerup', () => { drag = null; });
+addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  yaw -= (e.clientX - drag.x) * 0.008;
+  pitch = Math.max(-0.2, Math.min(1.3, pitch - (e.clientY - drag.y) * 0.006));
+  drag = { x: e.clientX, y: e.clientY };
+});
+canvas.addEventListener('wheel', (e) => { e.preventDefault(); dist = Math.max(0.8, Math.min(9, dist + e.deltaY * 0.004)); }, { passive: false });
+addEventListener('keydown', (e) => { if (e.key === ' ') autoSpin = !autoSpin; });
+
+const clock = { t: 0, last: performance.now() / 1000 };
+function loop() {
+  const now = performance.now() / 1000;
+  const dt = Math.min(0.05, now - clock.last);
+  clock.last = now; clock.t += dt;
+  if (autoSpin) yaw += dt * 0.35;
+
+  if (sheet.on) {
+    for (const it of sheet.items) {
+      it.mat.userData.u.uTime.value = clock.t;
+      mixerBones = it.rig.bones;
+      applyPose(clock.t + it.entry.id.length * 0.7);
+    }
+    mixerBones = null;
+  } else {
+    applyPose(clock.t);
+    if (current) current.mat.userData.u.uTime.value = clock.t;
+  }
+
+  const h = sheet.on ? 5.2 : (current ? current.entry.height : 1.6);
+  const target = new THREE.Vector3(0, sheet.on ? 1.0 : h * 0.5, 0);
+  const d = dist * h * 0.62;
+  camera.position.set(
+    target.x + Math.sin(yaw) * Math.cos(pitch) * d,
+    target.y + Math.sin(pitch) * d,
+    target.z + Math.cos(yaw) * Math.cos(pitch) * d,
+  );
+  camera.lookAt(target);
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ── contact sheet: every creature at once, for silhouette review ──
+const sheet = { on: false, items: [] };
+function buildSheet() {
+  for (const it of sheet.items) {
+    scene.remove(it.mesh); it.mesh.geometry.dispose(); it.mat.dispose(); it.depth.dispose();
+  }
+  sheet.items.length = 0;
+  if (current) { scene.remove(current.mesh); }
+  const cols = 6, gap = 1.5;
+  entries.forEach((e, i) => {
+    const make = CREATURES[e.id];
+    if (!make) return;
+    const rig = make({ height: e.height });
+    const mat = createCreatureMaterial(e.faction, { height: e.height });
+    const depth = createCreatureDepthMaterial(mat.userData.u);
+    const mesh = new THREE.SkinnedMesh(rig.geometry, mat);
+    mesh.add(rig.rootBone); mesh.bind(rig.skeleton);
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    mesh.customDepthMaterial = depth;
+    mesh.position.set((i % cols - (cols - 1) / 2) * gap, 0, (Math.floor(i / cols) - 0.5) * gap * 1.6);
+    mesh.rotation.y = Math.PI;
+    scene.add(mesh);
+    sheet.items.push({ mesh, mat, depth, rig, entry: e });
+  });
+  ground.scale.setScalar(3.2);
+  info.innerHTML = `<b>CONTACT SHEET</b><br>${sheet.items.length} creatures<br>` +
+    sheet.items.reduce((n, i) => n + i.rig.triangles, 0) + ' tris total';
+}
+function sheetMode(on) {
+  sheet.on = on;
+  if (on) { buildSheet(); }
+  else {
+    for (const it of sheet.items) { scene.remove(it.mesh); it.mesh.geometry.dispose(); it.mat.dispose(); it.depth.dispose(); }
+    sheet.items.length = 0;
+    ground.scale.setScalar(1);
+    show(entries[5]);
+  }
+}
+const sheetBtn = document.createElement('button');
+sheetBtn.textContent = 'CONTACT SHEET';
+sheetBtn.style.marginTop = '10px';
+sheetBtn.onclick = () => { sheetMode(!sheet.on); sheetBtn.classList.toggle('on', sheet.on); };
+ui.appendChild(sheetBtn);
+
+show(entries[5]);
+loop();
+window.RIGVIEW = {
+  show, entries,
+  get current() { return current; },
+  setPose: (p) => { pose = p; },
+  setView: (y, pi, d) => { if (y != null) yaw = y; if (pi != null) pitch = pi; if (d != null) dist = d; autoSpin = false; },
+  spin: (on) => { autoSpin = on; },
+  showById: (id) => show(entries.find((e) => e.id === id)),
+  ids: () => entries.map((e) => e.id),
+  sheet: (on) => sheetMode(on),
+};
+</script>
+</body>
+</html>
