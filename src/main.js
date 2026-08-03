@@ -544,6 +544,10 @@ async function onStart(side, level) {
   await withTimeout(SFX.init(), 1500, 'audio init');
   SFX.setMasterVolume(settings.volume);
   await withTimeout(music.unlock(), 1500, 'score unlock');
+  // The welcome runs over the board rather than in front of the title, so the
+  // player can already see what is being described. The game is set up either
+  // way — dismissing it drops them straight into a live position.
+  hud.maybeWelcome();
   startGame();
 }
 
@@ -576,6 +580,15 @@ function startGame() {
   SFX.play('board_ignite');
   SFX.play('check_toll', { volume: 0.5, delay: 0.15 });
   hud.whisper('the bell is struck. it does not ring.', 3);
+
+  beginCoaching();
+  // After the opening line has had its moment, and only if the player has not
+  // already moved by then.
+  setTimeout(() => {
+    if (state.started && !state.over && state.selected < 0 && !state.sanList.length) {
+      coachOnce('open', touchDevice ? 'tap one of your dead to begin' : 'choose one of your dead to begin');
+    }
+  }, 3400);
 
   refreshLegal();
   if (state.game.turn !== state.playerSide) queueAI();
@@ -768,6 +781,35 @@ function updateMusic() {
   music.play(want);
 }
 
+// ── first-game coaching ───────────────────────────────────────────
+/**
+ * A handful of one-line prompts during the very first game, each fired once and
+ * never again. They ride the existing whisper, so nothing is blocked and
+ * nothing has to be dismissed — a player who already knows chess will simply
+ * read four short lines over the course of a game and never see them again.
+ */
+const COACH_KEY = 'bbg:coached';
+const coach = { on: false, done: new Set() };
+
+function beginCoaching() {
+  try { coach.on = localStorage.getItem(COACH_KEY) !== '1'; }
+  catch { coach.on = false; }
+  coach.done.clear();
+}
+
+function coachOnce(id, text, seconds = 3.4) {
+  if (!coach.on || coach.done.has(id)) return;
+  coach.done.add(id);
+  hud.whisper(text, seconds);
+  // Four lines is the whole of it; after that the player is on their own.
+  if (coach.done.size >= 4) endCoaching();
+}
+
+function endCoaching() {
+  coach.on = false;
+  try { localStorage.setItem(COACH_KEY, '1'); } catch { /* private mode */ }
+}
+
 // ── fullscreen ────────────────────────────────────────────────────
 
 /**
@@ -954,6 +996,10 @@ function select(sq) {
   for (const r of state.rigs.values()) r.setSelected(false);
   const r = state.rigs.get(sq);
   if (r) { r.setSelected(true); SFX.play('piece_lift', { rate: 0.92 + Math.random() * 0.16 }); }
+
+  coachOnce('selected', state.legalFromSelected.length
+    ? 'the lit stones are where it may go'
+    : 'that one has nowhere to go — choose another');
 }
 
 function deselect() {
@@ -1155,6 +1201,9 @@ async function presentKill(attacker, victim, move) {
       // ledger
       const loser = victim.side;
       if (loser === state.playerSide) state.losses++; else state.kills++;
+      coachOnce('toll', loser === state.playerSide
+        ? 'one of yours is taken. the ledger keeps the count.'
+        : 'taken. what it was worth is added to your tally.');
       state.souls[1 - loser] += Chess.pieceValue(victim.type) || 1;
       hud.addGrave(loser, victim.type, state.souls[1 - loser]);
     },
@@ -1217,6 +1266,13 @@ async function presentAftermath(move) {
 
   if (Chess.inCheck(g, defender)) {
     const k = kingRig(defender);
+    coachOnce(
+      'check',
+      defender === state.playerSide
+        ? 'your crown is struck — answer it, or the bell is theirs'
+        : 'their crown is struck',
+      4.0,
+    );
     SFX.play('check_toll', { volume: 1 });
     music.duck(0.5, 1.8);
     arena.setTileState(Chess.kingSquare(g, defender), 0, 0, 1, 0);

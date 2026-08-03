@@ -2,6 +2,7 @@ import {
   FACTIONS, ROSTER, LEDGER_ICON, CODEX_PLATE, DEATH_CRY, PIECE_ORDER,
   pieceDef, QUEEN, ROOK, BISHOP, KNIGHT,
 } from '../data/manifest.js';
+import { renderGuide, renderPanel, PANELS, hasSeenWelcome, markWelcomeSeen } from './guide.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -14,6 +15,8 @@ export class HUD {
     this.el = {
       boot: $('boot'), bootFill: $('bootFill'), bootWhat: $('bootWhat'),
       title: $('title'), promo: $('promo'), over: $('over'), codex: $('codex'), settings: $('settings'),
+      guide: $('guide'), guideBody: $('guideBody'),
+      welcome: $('welcome'), welcomeBody: $('welcomeBody'),
       turnPlate: $('turnPlate'), turnWho: $('turnWho'), turnEpi: $('turnEpi'),
       banner: $('banner'), bannerBig: $('bannerBig'), bannerSub: $('bannerSub'),
       whisper: $('whisper'),
@@ -92,6 +95,12 @@ export class HUD {
     $('btnCodexTitle').addEventListener('click', () => this.open('codex'));
     $('btnCodexClose').addEventListener('click', () => this.close('codex'));
     $('btnCodex').addEventListener('click', () => this.open('codex'));
+    $('btnGuide')?.addEventListener('click', () => this.openGuide());
+    $('btnGuideTitle')?.addEventListener('click', () => this.openGuide());
+    $('btnGuideRites')?.addEventListener('click', () => { this.close('settings'); this.openGuide(); });
+    $('btnGuideClose')?.addEventListener('click', () => this.close('guide'));
+    $('btnWelcomeNext')?.addEventListener('click', () => this.advanceWelcome());
+    $('btnWelcomeSkip')?.addEventListener('click', () => this.endWelcome());
     $('btnTop').addEventListener('click', () => this.setTopDown(this.h.topDown?.()));
     $('btnFull')?.addEventListener('click', () => this.h.fullscreen?.());
     $('btnSettings').addEventListener('click', () => this.open('settings'));
@@ -118,7 +127,9 @@ export class HUD {
         // panel open on the way out would be a non-sequitur, so let that press
         // belong to the exit and nothing else.
         if (document.fullscreenElement || document.webkitFullscreenElement) return;
-        if (this.isOpen('codex')) this.close('codex');
+        if (this.isOpen('welcome')) this.endWelcome();
+        else if (this.isOpen('guide')) this.close('guide');
+        else if (this.isOpen('codex')) this.close('codex');
         else if (this.isOpen('settings')) this.close('settings');
         else if (this.isOpen('title') || this.isOpen('over') || this.isOpen('promo')) { /* modal owns it */ }
         else if (this.h.hasSelection?.()) this.h.cursorCancel?.();
@@ -129,7 +140,18 @@ export class HUD {
       // is handled ahead of the overlay guards below — but never while the
       // player is typing a name or a room code into one of them.
       if (k === 'f' && !typing) { this.h.fullscreen?.(); return; }
+      // '?' is where a stuck player reaches first, and it works everywhere.
+      if ((k === '?' || k === '/') && !typing) {
+        this.isOpen('guide') ? this.close('guide') : this.openGuide();
+        return;
+      }
       if (typing) return;
+      // The difficulty row is drawn with 1-5 keycaps, so those keys had better
+      // do something. Title screen only, before the guards below.
+      if (this.isOpen('title') && k >= '1' && k <= '5') {
+        const b = document.querySelector(`#diffChoices .diff[data-level="${k}"]`);
+        if (b) { b.click(); return; }
+      }
       if (this.isOpen('title') || this.isOpen('over')) return;
       if (k === 'g') { this.isOpen('codex') ? this.close('codex') : this.open('codex'); }
       if (this.anyOverlayOpen) return;
@@ -234,12 +256,55 @@ export class HUD {
       : '';
   }
 
+
+  // ── the guide ───────────────────────────────────────────────────
+  /** Rebuilt on every open so a device that gained a keyboard is read afresh. */
+  openGuide() {
+    renderGuide(this.el.guideBody);
+    this.open('guide');
+  }
+
+  /**
+   * The welcome runs once, on the very first game. It is three panels and both
+   * buttons lead out of it — nobody who already knows chess should have to sit
+   * through an explanation of chess.
+   */
+  maybeWelcome() {
+    if (hasSeenWelcome()) return false;
+    this._welcomeAt = 0;
+    renderPanel(this.el.welcomeBody, 0);
+    this._syncWelcomeButtons();
+    this.open('welcome');
+    return true;
+  }
+
+  advanceWelcome() {
+    this._welcomeAt = (this._welcomeAt ?? 0) + 1;
+    if (this._welcomeAt >= PANELS.length) { this.endWelcome(); return; }
+    renderPanel(this.el.welcomeBody, this._welcomeAt);
+    this._syncWelcomeButtons();
+  }
+
+  _syncWelcomeButtons() {
+    const last = this._welcomeAt === PANELS.length - 1;
+    const next = $('btnWelcomeNext');
+    const skip = $('btnWelcomeSkip');
+    if (next) next.textContent = last ? 'TOLL THE BELL' : 'GO ON';
+    if (skip) skip.textContent = last ? 'READ IT ALL AGAIN LATER' : 'I KNOW THE GAME';
+  }
+
+  endWelcome() {
+    markWelcomeSeen();
+    this.close('welcome');
+    this.h.welcomeDone?.();
+  }
+
   // ── overlays ────────────────────────────────────────────────────
   open(id) { this.el[id]?.classList.add('open'); }
   close(id) { this.el[id]?.classList.remove('open'); }
   isOpen(id) { return !!this.el[id]?.classList.contains('open'); }
   get anyOverlayOpen() {
-    return ['title', 'promo', 'over', 'codex', 'settings'].some((k) => this.isOpen(k));
+    return ['title', 'promo', 'over', 'codex', 'settings', 'guide', 'welcome'].some((k) => this.isOpen(k));
   }
 
   // ── boot ────────────────────────────────────────────────────────

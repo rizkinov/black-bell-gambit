@@ -296,6 +296,35 @@ button,.ui-btn{cursor:url('assets/cursors/pointer.png') 6 4, pointer}
 .seg button.on{background:rgba(224,102,42,.22);color:var(--ember-hot)}
 input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 
+/* ── the guide ─────────────────────────────────────────────────── */
+#guide .sheet{width:min(680px,94vw)}
+#welcome .sheet{width:min(560px,94vw);text-align:left}
+.g-row{display:grid;grid-template-columns:minmax(0,178px) minmax(0,1fr);gap:14px;
+  padding:9px 0;border-bottom:1px solid rgba(217,207,190,.07)}
+.g-row:last-child{border-bottom:0}
+.g-k{font-family:var(--display);font-size:12.5px;letter-spacing:.11em;color:var(--bone)}
+.g-v{font-size:12.5px;line-height:1.6;color:var(--bone-dim)}
+.g-marks{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:10px;margin-top:10px}
+.g-mark{display:flex;gap:11px;align-items:flex-start;padding:10px 11px;
+  border:1px solid var(--edge);border-radius:2px;background:rgba(0,0,0,.35)}
+.g-icon{flex:0 0 34px;height:34px;display:grid;place-items:center;
+  border:1px solid var(--edge);border-radius:2px;background:rgba(13,15,18,.85)}
+.g-icon img{width:19px;height:19px;opacity:.85}
+.g-icon svg{width:19px;height:19px;fill:none;stroke:var(--bone);stroke-width:1.8;
+  stroke-linecap:round;stroke-linejoin:round;opacity:.85}
+.g-mname{font-family:var(--display);font-size:12.5px;letter-spacing:.12em;
+  display:flex;align-items:center;gap:8px}
+.g-key{font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--ember);
+  border:1px solid var(--edge-hot);border-radius:2px;padding:1px 5px}
+.g-mline{font-size:11.5px;line-height:1.55;color:var(--bone-dim);margin-top:3px}
+.g-head{font-family:var(--display);font-size:clamp(20px,3.4vw,27px);letter-spacing:.13em;
+  margin:8px 0 12px;line-height:1.15}
+.g-body{font-size:13px;line-height:1.85;color:var(--bone-dim)}
+@media (max-width:560px){
+  .g-row{grid-template-columns:minmax(0,1fr);gap:2px}
+  .g-marks{grid-template-columns:minmax(0,1fr)}
+}
+
 /* loading */
 #boot{position:fixed;inset:0;z-index:60;display:grid;place-items:center;background:#050506;transition:opacity .7s}
 #boot.gone{opacity:0;pointer-events:none}
@@ -348,8 +377,11 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
   #whisper{grid-column:1;grid-row:2;align-self:end;margin-bottom:14px}
   /* The board leaves a band at the bottom in portrait: put the controls
      there, where a thumb actually reaches, rather than in a top corner. */
+  /* Seven marks share the bar rather than each demanding its full width, so a
+     320px phone cannot push the last one off the end. */
   #tools{grid-column:1;grid-row:3;justify-self:stretch;align-self:end;
-    justify-content:space-evenly;flex-wrap:nowrap;gap:4px}
+    justify-content:space-between;flex-wrap:nowrap;gap:4px}
+  #tools .icon-btn{flex:1 1 0;min-width:0;max-width:52px}
   #railL{grid-column:1;grid-row:1;justify-self:end;align-self:start;max-width:34vw}
   #railL .graves{display:none}
   #railL .count{font-size:15px}
@@ -446,6 +478,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
   <div id="banner"><div class="big" id="bannerBig"></div><div class="sub" id="bannerSub"></div></div>
 
   <div id="tools" class="live">
+    <button class="icon-btn" id="btnGuide" title="How this is played (?)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.2 9a2.9 2.9 0 1 1 3.9 2.7c-.7.3-1.1 1-1.1 1.8v.6"/><path d="M12 17.4v.2"/></svg><span class="sr">How this is played</span></button>
     <button class="icon-btn" id="btnTop" title="Look straight down (T)"><img src="assets/asset-catalog/ui-icons/action-lock.png" alt="Top-down view"></button>
     <button class="icon-btn" id="btnCodex" title="Bestiary (G)"><img src="assets/asset-catalog/ui-icons/action-inventory.png" alt="Bestiary"></button>
     <button class="icon-btn" id="btnUndo" title="Recant last move (Z)"><img src="assets/asset-catalog/ui-icons/action-dodge.png" alt="Undo"></button>
@@ -532,11 +565,11 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
     <div class="choices" id="sideChoices">
       <button class="choice sel" data-side="0">
         <div class="nm">THE OATHBOUND</div>
-        <div class="ds">Ember-lit bone. They still believe the oath means something.</div>
+        <div class="ds">Cold bone under corpse-light. They still believe the oath means something.</div>
       </button>
       <button class="choice" data-side="1">
         <div class="nm">THE TOLLVEIL</div>
-        <div class="ds">Verdigris and drowned light. They know better, and toll anyway.</div>
+        <div class="ds">Tallow and rust, lit amber. They know better, and toll anyway.</div>
       </button>
     </div>
 
@@ -553,6 +586,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 
     <div class="cta">
       <button class="big-btn" id="btnStart">TOLL THE BELL</button>
+      <button class="ghost-btn" id="btnGuideTitle">HOW THIS IS PLAYED</button>
       <button class="ghost-btn" id="btnCodexTitle">READ THE BESTIARY</button>
     </div>
   </div>
@@ -596,6 +630,25 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 </div>
 
 <!-- ── SETTINGS ──────────────────────────────────────────────────── -->
+<div class="overlay" id="guide">
+  <div class="sheet">
+    <div class="eyebrow">The causeway explained</div>
+    <div class="display" style="font-size:21px;margin:6px 0 16px">HOW THIS IS PLAYED</div>
+    <div id="guideBody"></div>
+    <div class="cta"><button class="big-btn" id="btnGuideClose">RETURN TO THE BOARD</button></div>
+  </div>
+</div>
+
+<div class="overlay" id="welcome">
+  <div class="sheet">
+    <div id="welcomeBody"></div>
+    <div class="cta">
+      <button class="big-btn" id="btnWelcomeNext">GO ON</button>
+      <button class="ghost-btn" id="btnWelcomeSkip">I KNOW THE GAME</button>
+    </div>
+  </div>
+</div>
+
 <div class="overlay" id="settings">
   <div class="sheet">
     <div class="eyebrow">Rites</div>
@@ -618,6 +671,9 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 
     <div class="row"><div><div class="lb">CAMERA SHAKE</div><div class="hint">the causeway remembers every impact</div></div>
       <div class="seg" id="setShake"><button data-v="0">OFF</button><button data-v="1">ON</button></div></div>
+
+    <div class="row"><div><div class="lb">HOW THIS IS PLAYED</div><div class="hint">every mark and gesture, named</div></div>
+      <button class="vs-btn" id="btnGuideRites">OPEN</button></div>
 
     <button class="ghost-btn" id="btnResign" style="margin-top:18px;border-color:rgba(193,29,43,.4);color:#c86a72">RESIGN THE OATH</button>
     <button class="big-btn" id="btnSettingsClose">RETURN TO THE BOARD</button>
