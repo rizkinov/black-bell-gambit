@@ -113,8 +113,23 @@ const perf = {
   accum: 0,
   scale: 1,          // multiplier on the tier's pixel ratio
   cooldown: 0,
+  good: 0,           // consecutive windows with room to spare
   enabled: true,
 };
+
+/**
+ * The bloom blur steps a fixed number of texels, so its reach across the screen
+ * grows as the buffer shrinks. That turned every quality adjustment into a
+ * lighting change — the glow spread wider, the highlights thinned, and the
+ * board read darker — when all it should have changed was sharpness. Scale the
+ * radius with the buffer and the light falls in the same place at any
+ * resolution.
+ */
+const BLOOM_RADIUS = 0.9;
+
+function syncBloomToResolution(pr, fullPr) {
+  post.params.bloomRadius = BLOOM_RADIUS * (fullPr > 0 ? pr / fullPr : 1);
+}
 
 function governPerformance(dtSeconds) {
   if (!perf.enabled || document.hidden) return;
@@ -150,13 +165,25 @@ function governPerformance(dtSeconds) {
   const shedAbove = touchDevice ? 26 : 19;      // ms — below ~38fps, or ~52 on desktop
   const restoreBelow = touchDevice ? 17 : 12;
   const floor = touchDevice ? 0.85 : 0.7;
-  if (avg > shedAbove && perf.scale > floor) next = Math.max(floor, perf.scale - 0.15);
-  else if (avg < restoreBelow && perf.scale < 1) next = Math.min(1, perf.scale + 0.15);
+  if (avg > shedAbove && perf.scale > floor) {
+    next = Math.max(floor, perf.scale - 0.15);
+    perf.good = 0;
+  } else if (avg < restoreBelow && perf.scale < 1) {
+    // One quiet window is not proof of headroom: the board idles between moves
+    // and works hard during them, so restoring on the idle half and shedding on
+    // the busy half is exactly how the picture starts to pump. Ask for two.
+    if (++perf.good >= 2) next = Math.min(1, perf.scale + 0.15);
+  } else {
+    perf.good = 0;
+  }
 
   if (next !== perf.scale) {
     perf.scale = next;
+    perf.good = 0;
+    const full = Math.max(0.6, Math.min(window.devicePixelRatio, cap));
     const pr = Math.max(0.6, Math.min(window.devicePixelRatio, cap) * perf.scale);
     renderer.setPixelRatio(pr);
+    syncBloomToResolution(pr, full);
     post.setSize(window.innerWidth, window.innerHeight, pr);
     arena.setPixelRatio(pr);
     vfx.setPixelRatio(pr);
@@ -285,6 +312,7 @@ async function init() {
   post.params.desaturate = 0.26;
   post.params.contrast = 1.05;
   post.params.bloomStrength = 0.72;
+  post.params.bloomRadius = BLOOM_RADIUS;
   post.setSize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
 
   music = new MusicDirector();
@@ -598,9 +626,11 @@ function onSetting(key, value) {
 
 function applyQuality(q) {
   perf.scale = 1;
+  perf.good = 0;
   perf.cooldown = 1.5;
   const pr = Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO[q] ?? 1.7);
   renderer.setPixelRatio(pr);
+  post.params.bloomRadius = BLOOM_RADIUS;      // full scale: the authored look
   renderer.shadowMap.enabled = q !== 'low';
   post.setQuality(q);
   post.setSize(window.innerWidth, window.innerHeight, pr);
