@@ -34,7 +34,7 @@ const PLAY = {
   touch: [
     ['Tap one of your dead', 'The stones it may take are lit.'],
     ['Tap a lit stone', 'It walks, or it kills what stands there.'],
-    ['Tap it again', 'Put it down and choose another.'],
+    ['Tap a dark stone', 'Put it down again without moving it.'],
     ['Drag one finger', 'Walk the causeway around the board.'],
     ['Pinch', 'Closer to the work, or further from it.'],
   ],

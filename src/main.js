@@ -37,8 +37,24 @@ const settings = {
 
 const MOVETIME = { 1: 220, 2: 480, 3: 900, 4: 1700, 5: 2800 };
 
-/** Ceiling on the drawing buffer per quality tier. */
-const MAX_PIXEL_RATIO = { low: 1, medium: 1.35, high: 1.7 };
+/**
+ * Ceiling on the drawing buffer per quality tier.
+ *
+ * These caps solve two different problems and cannot share numbers. On a
+ * desktop the display is wide and reports a pixel ratio of 1-2, so the cap
+ * exists to stop a 5-megapixel buffer the post chain must touch several times.
+ * On a phone the display is small but reports 3, so the same figure means
+ * something else entirely: 1.35 there is 45% of native linear resolution — a
+ * fifth of the pixels — which upsamples to visible mush.
+ *
+ * So on touch the tiers trade EFFECTS, not RESOLUTION. Sharpness is what a
+ * player actually sees; a second bloom pass, a 2048 shadow map and 260 extra
+ * embers are what they do not. 'medium' on a phone now means a nearly-native
+ * buffer with the cheaper effect set behind it.
+ */
+const MAX_PIXEL_RATIO = touchDevice
+  ? { low: 1.4, medium: 2.0, high: 2.4 }
+  : { low: 1,   medium: 1.35, high: 1.7 };
 
 /**
  * Adaptive quality (`optimize-threejs-games`): watch real frame time and shed
@@ -166,6 +182,7 @@ async function init() {
       return on;
     },
     fullscreen: onFullscreen,
+    welcomeDone: () => scheduleOpeningNudge(),
     cursorMove: moveCursor,
     cursorConfirm: confirmCursor,
     cursorCancel: cancelCursor,
@@ -582,13 +599,7 @@ function startGame() {
   hud.whisper('the bell is struck. it does not ring.', 3);
 
   beginCoaching();
-  // After the opening line has had its moment, and only if the player has not
-  // already moved by then.
-  setTimeout(() => {
-    if (state.started && !state.over && state.selected < 0 && !state.sanList.length) {
-      coachOnce('open', touchDevice ? 'tap one of your dead to begin' : 'choose one of your dead to begin');
-    }
-  }, 3400);
+  scheduleOpeningNudge();
 
   refreshLegal();
   if (state.game.turn !== state.playerSide) queueAI();
@@ -805,6 +816,22 @@ function coachOnce(id, text, seconds = 3.4) {
   if (coach.done.size >= 4) endCoaching();
 }
 
+/**
+ * The opening nudge waits for the welcome sheet, if there is one. Scheduling it
+ * from startGame alone fired it behind the modal, where nobody saw it.
+ */
+function scheduleOpeningNudge() {
+  if (!coach.on) return;
+  clearTimeout(coach.openTimer);
+  coach.openTimer = setTimeout(() => {
+    if (hud.isOpen('welcome')) return;              // rescheduled on dismissal
+    if (!state.started || state.over) return;
+    if (state.selected >= 0 || state.sanList.length) return;
+    if (state.game.turn !== state.playerSide) return;
+    coachOnce('open', touchDevice ? 'tap one of your dead to begin' : 'choose one of your dead to begin');
+  }, 3400);
+}
+
 function endCoaching() {
   coach.on = false;
   try { localStorage.setItem(COACH_KEY, '1'); } catch { /* private mode */ }
@@ -997,9 +1024,8 @@ function select(sq) {
   const r = state.rigs.get(sq);
   if (r) { r.setSelected(true); SFX.play('piece_lift', { rate: 0.92 + Math.random() * 0.16 }); }
 
-  coachOnce('selected', state.legalFromSelected.length
-    ? 'the lit stones are where it may go'
-    : 'that one has nowhere to go — choose another');
+  if (state.legalFromSelected.length) coachOnce('selected', 'the lit stones are where it may go');
+  else coachOnce('barren', 'that one has nowhere to go');
 }
 
 function deselect() {
@@ -1201,9 +1227,10 @@ async function presentKill(attacker, victim, move) {
       // ledger
       const loser = victim.side;
       if (loser === state.playerSide) state.losses++; else state.kills++;
-      coachOnce('toll', loser === state.playerSide
+      const tollLine = loser === state.playerSide
         ? 'one of yours is taken. the ledger keeps the count.'
-        : 'taken. what it was worth is added to your tally.');
+        : 'taken. what it was worth is added to your tally.';
+      setTimeout(() => coachOnce('toll', tollLine), 1700);
       state.souls[1 - loser] += Chess.pieceValue(victim.type) || 1;
       hud.addGrave(loser, victim.type, state.souls[1 - loser]);
     },

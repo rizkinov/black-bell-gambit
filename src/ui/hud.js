@@ -293,8 +293,10 @@ export class HUD {
     const last = this._welcomeAt === PANELS.length - 1;
     const next = $('btnWelcomeNext');
     const skip = $('btnWelcomeSkip');
-    if (next) next.textContent = last ? 'TOLL THE BELL' : 'GO ON';
-    if (skip) skip.textContent = last ? 'READ IT ALL AGAIN LATER' : 'I KNOW THE GAME';
+    if (next) next.textContent = last ? 'TO THE CAUSEWAY' : 'GO ON';
+    // On the last panel the big button is the only exit; a second button meaning
+    // the same thing is just a dead end.
+    if (skip) skip.style.display = last ? 'none' : '';
   }
 
   endWelcome() {
