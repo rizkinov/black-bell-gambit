@@ -517,7 +517,10 @@ function buildRenderer() {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.20;
-  renderer.shadowMap.enabled = true;
+  // The tier decides, in the same terms applyQuality uses. No opening tier is
+  // LOW today, so this reads as `true` either way — but shadows and the shaders
+  // built around them must never be settled in two places that can disagree.
+  renderer.shadowMap.enabled = settings.quality !== 'low';
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
   scene = new THREE.Scene();
@@ -653,7 +656,9 @@ function applyQuality(q) {
   const pr = Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO[q] ?? 1.7);
   renderer.setPixelRatio(pr);
   post.params.bloomRadius = BLOOM_RADIUS;      // full scale: the authored look
-  renderer.shadowMap.enabled = q !== 'low';
+  const shadows = q !== 'low';
+  const shadowsChanged = renderer.shadowMap.enabled !== shadows;
+  renderer.shadowMap.enabled = shadows;
   post.setQuality(q);
   post.setSize(window.innerWidth, window.innerHeight, pr);
   arena.setPixelRatio(pr);
@@ -663,6 +668,46 @@ function applyQuality(q) {
   if (arena.keyLight.shadow.map) {
     arena.keyLight.shadow.map.dispose();
     arena.keyLight.shadow.map = null;
+  }
+  if (shadowsChanged) relightScene();
+}
+
+/**
+ * Rebuild every shader after shadows have been switched on or off.
+ *
+ * three bakes shadow support into the program it compiles for each material, so
+ * flipping `shadowMap.enabled` leaves all of them compiled for a world that no
+ * longer exists. Worse, in the direction that matters the map they still sample
+ * has just been disposed, and an unbound depth sampler reads as nought — which
+ * is to say, as fully in shadow. That is what choosing LOW did: a black
+ * causeway with nothing on it but the rank badges, which are unlit and never
+ * sampled a shadow in the first place.
+ *
+ * The compile is held off the visible frame. Thirty-seven programs, and the
+ * creature shaders are not small; on a cold driver cache that is long enough to
+ * freeze the tab outright, which is how it was found. compileAsync links them
+ * against the parallel-compile extension where there is one, and the board
+ * holds its last frame — behind the open settings sheet — until they are ready.
+ */
+let relighting = 0;
+async function relightScene() {
+  scene.traverse((o) => {
+    for (const m of [].concat(o.material || [])) if (m) m.needsUpdate = true;
+    if (o.customDepthMaterial) o.customDepthMaterial.needsUpdate = true;
+    if (o.customDistanceMaterial) o.customDistanceMaterial.needsUpdate = true;
+  });
+  relighting++;
+  try {
+    // Nothing here is worth a frozen game. A compile that never comes back gets
+    // drawn over anyway — the worst that costs is the hitch this was avoiding.
+    await Promise.race([
+      renderer.compileAsync(scene, camera),
+      new Promise((r) => setTimeout(r, 4000)),
+    ]);
+  } catch {
+    // A driver without parallel compile still compiles, just on the next draw.
+  } finally {
+    relighting--;
   }
 }
 
@@ -1884,7 +1929,10 @@ function frame() {
   const raw = Math.min(clock.getDelta(), 0.1);
   // `frameStep` and `pump` deliberately bypass this: the review API and the
   // tests drive frames by hand and must get a picture out of every one.
-  stepFrame(raw, veilAllowsDraw(raw));
+  // A draw taken while the shaders are being rebuilt is the one that would
+  // compile them on the spot, in front of the player, which is the freeze
+  // `relightScene` exists to avoid.
+  stepFrame(raw, relighting === 0 && veilAllowsDraw(raw));
 }
 
 function stepFrame(raw, draw = true) {
