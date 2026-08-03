@@ -592,6 +592,21 @@ function glottalWave(open) {
  * makes one creature sound bigger than another.
  */
 function tractOf(v, out, P, t, dur, r) {
+  // A cascade of peaking filters ADDS its boosts. Four of them at +12, +10, +7
+  // and +5 dB is +34 dB through the middle of the voice — a factor of fifty —
+  // and it was landing on a signal a waveshaper had already driven to full
+  // scale. That is what "sounds like the audio interface crashed" was: not a
+  // rough voice but a clipped one, forty decibels into a compressor.
+  //
+  // A vocal tract does not amplify. It redistributes: peaks at the formants,
+  // troughs between them, roughly unity overall. So the cascade is trimmed by
+  // what it adds. Most of the sum, not all of it — the filters are far enough
+  // apart that they never all peak at once, and taking the whole sum back out
+  // leaves the voice thin.
+  let sumDb = 0;
+  for (let i = 0; i < P.formants.length; i++) sumDb += P.formants[i][2];
+  const trim = Math.pow(10, (-sumDb * 0.78) / 20) * (P.makeup || 1);
+
   const inp = nGain(v, 1);
   let node = inp;
   const scale = P.tract * r;
@@ -605,7 +620,8 @@ function tractOf(v, out, P, t, dur, r) {
     node.connect(pk); node = pk;
   }
   const lip = nBq(v, 'lowpass', P.tilt * scale, 0.7);
-  node.connect(lip); lip.connect(out);
+  const level = nGain(v, trim);
+  node.connect(lip); lip.connect(level); level.connect(out);
   return inp;
 }
 
@@ -621,10 +637,33 @@ function contourAt(c, u) {
   return c[c.length - 1][1];
 }
 
+/**
+ * How far the signal is turned down before it reaches the saturating curve.
+ *
+ * Gain staging, and it is the whole of the "sounds like the interface crashed"
+ * fix. Everything the pad takes off is put back after the tract, so the voice
+ * ends up at the same loudness — but the waveshaper now sees a quarter of full
+ * scale instead of all of it, so it bends the waveform instead of squaring it,
+ * and the formant resonances ride on a signal with headroom instead of
+ * launching a clipped one another forty decibels into the compressor.
+ */
+const PAD = 0.26;
+
+/** Small-signal gain of the 'asym'/'sat' curve, which is tanh(amt·x)/tanh(amt). */
+function driveGain(amt) {
+  return amt / Math.tanh(amt);
+}
+
 /** One vocalisation, from a voice profile. */
 function throat(v, out, t, P, r, level) {
   const dur = P.dur / r;
-  const mouth = tractOf(v, out, P, t, dur, r);
+  // Put back exactly what the staging took out: the pad, the curve's own
+  // small-signal gain, and the cascade trim. What is left of the change is the
+  // shape of the thing, not its loudness.
+  let sumDb = 0;
+  for (let i = 0; i < P.formants.length; i++) sumDb += P.formants[i][2];
+  const staged = PAD * driveGain(P.drive) * Math.pow(10, (-sumDb * 0.78) / 20);
+  const mouth = tractOf(v, out, { ...P, makeup: 1 / staged }, t, dur, r);
 
   // Roughness. Two modulators at rates that do not divide into each other, so
   // the amplitude never repeats — a single rate is a tremolo pedal, and two
@@ -633,22 +672,30 @@ function throat(v, out, t, P, r, level) {
   // Both are sines on purpose. A sawtooth modulator sounds harsher but scatters
   // its harmonics above 150 Hz, out of the band that carries the alarm; the
   // audit caught that as roughness that measured lower the harsher it got.
+  // The two swings sum to half the depth either side of the midpoint, so the
+  // gain reaches zero and stops. It used to reach -0.03 at the deepest
+  // settings: a gain crossing zero inverts the waveform, and the discontinuity
+  // that puts through a waveshaper is a click, once per modulation cycle.
   const depth = P.rough.depth;
-  const rough = nGain(v, 1 - depth * 0.6);
+  const rough = nGain(v, 1 - depth * 0.5);
   const rOsc = nOsc(v, 'sine', P.rough.hz);
-  const rAmt = nGain(v, depth * 0.38);
+  const rAmt = nGain(v, depth * 0.32);
   sweepFreq(rOsc.frequency, t, P.rough.hz, t + dur, P.rough.hz * (P.rough.drift || 0.72));
   rOsc.connect(rAmt); rAmt.connect(rough.gain);
   const r2 = nOsc(v, 'sine', P.rough.hz * 0.61);
-  const r2Amt = nGain(v, depth * 0.22);
+  const r2Amt = nGain(v, depth * 0.18);
   sweepFreq(r2.frequency, t, P.rough.hz * 0.61, t + dur, P.rough.hz * 0.61 * (P.rough.drift || 0.72) * 1.2);
   r2.connect(r2Amt); r2Amt.connect(rough.gain);
 
   // The nonlinearity belongs at the glottis, ahead of the tube — that is where
-  // a pressed voice actually distorts. Putting it after the formants is a
-  // fuzzbox on a horn, which is what it used to be.
+  // a pressed voice actually distorts. But it is also where the level is
+  // highest, and 'asym' at these amounts is a hard curve: driven at unity it
+  // returns something close to a square wave, and the tract then boosted THAT.
+  // A quarter of the level into the curve is a pressed voice; unity into it is
+  // a broken one.
+  const pad = nGain(v, PAD);
   const drive = nShape(v, P.shape || 'asym', P.drive, '4x');
-  rough.connect(drive); drive.connect(mouth);
+  rough.connect(pad); pad.connect(drive); drive.connect(mouth);
 
   const body = nGain(v, 0);
   body.connect(rough);
@@ -1053,7 +1100,16 @@ function cueGoreBurst(v, t, r) {
 // ---------------------------------------------------------------------------
 
 const HUMAN_F = [[770, 90, 12], [1350, 110, 11], [2680, 190, 8], [3500, 280, 6]];
-const HOUND_F = [[560, 130, 12], [1420, 180, 10], [2900, 320, 7], [4100, 460, 5]];
+// A canid, not a person with a filter on.
+//
+// A human vocal tract is two tubes hinged at the tongue, and that is where the
+// 1 : 2.5 : 5 : 7 formant pattern of a vowel comes from. A dog cannot make that
+// shape — its tract is close to a uniform tube, and a uniform tube resonates on
+// the odd series, 1 : 3 : 5 : 7. The old hound formants were a human vowel with
+// a multiplier in front of them, which is a person in a dog costume. These are
+// a tube. The bandwidths are wide because a dog's throat is a leakier resonator
+// than ours and its peaks are correspondingly blunt.
+const HOUND_F = [[380, 170, 12], [1140, 250, 9], [1900, 420, 6], [2660, 620, 3]];
 const GREAT_F = [[420, 110, 13], [1050, 160, 10], [2150, 300, 6], [3000, 420, 4]];
 
 const VOICES = {
@@ -1062,7 +1118,7 @@ const VOICES = {
   oathward_knight: {
     dur: 1.15, f0: 395, contour: [[0, 0.55], [0.05, 1.06], [0.42, 1.0], [0.68, 0.82], [1, 0.52]],
     jitter: 0.022, open: 0.42, drive: 2.4,
-    rough: { hz: 68, depth: 0.78, wave: 'sine', drift: 0.62 },
+    rough: { hz: 58, depth: 0.9, drift: 0.66 },
     sub: { ratio: 0.5, level: 0.22 },
     formants: HUMAN_F, tract: 1.0, tilt: 4200,
     noise: { level: 0.16, hp: 1600 },
@@ -1076,7 +1132,7 @@ const VOICES = {
     rough: { hz: 52, depth: 0.8, wave: 'sawtooth', drift: 0.55 },
     sub: { ratio: 0.5, level: 0.34 },
     formants: [[640, 130, 11], [1180, 160, 9], [2400, 300, 6], [3300, 400, 4]],
-    tract: 0.94, tilt: 3200,
+    tract: 1.16, tilt: 3200,
     noise: { level: 0.3, hp: 1200, kind: 'pink' },
     env: [0.04, 0.24, 0.6, 0.3, 0.42],
   },
@@ -1091,27 +1147,38 @@ const VOICES = {
     noise: { level: 0.34, hp: 2200, kind: 'gristle' },
     env: [0.02, 0.18, 0.62, 0.28, 0.46],
   },
-  // A dog, and dogs yelp: high, short, and gone. The demon is in the
-  // subharmonic underneath it — half-period vibration is what a growl is.
+  // A big dog caught mid-lunge: a bark that breaks into a growl and drops out
+  // under its own weight.
+  //
+  // This was a yelp at 620 Hz with tract 1.18 — and 1.18 SHORTENS the tube, so
+  // its formants sat at 660, 1680 and 3420 Hz. That is not a dog. That is very
+  // nearly the textbook first three formants of a small woman, over a pitch in
+  // the middle of a woman's scream, which is exactly what it sounded like. The
+  // fix is not to make it growlier; it is to give it the body of an animal:
+  // an octave and a half off the pitch, a tube a fifth longer than a person's,
+  // canid formants rather than human ones, and the subharmonic promoted from
+  // decoration to the loudest thing in the sound, because a growl IS the folds
+  // vibrating at half period.
   briar_hound: {
-    dur: 0.62, f0: 620, contour: [[0, 0.62], [0.04, 1.18], [0.22, 1.0], [0.5, 0.74], [1, 0.55]],
-    jitter: 0.035, open: 0.38, drive: 3.0,
-    rough: { hz: 104, depth: 0.82, wave: 'sawtooth', drift: 0.5 },
-    sub: { ratio: 0.5, level: 0.46 },
-    formants: HOUND_F, tract: 1.18, tilt: 5200,
-    noise: { level: 0.22, hp: 2400 },
-    env: [0.015, 0.16, 0.5, 0.24, 0.5],
+    dur: 0.85, f0: 208, contour: [[0, 0.72], [0.03, 1.12], [0.16, 0.94], [0.45, 0.64], [1, 0.5]],
+    jitter: 0.05, open: 0.32, drive: 2.6,
+    rough: { hz: 58, depth: 0.85, drift: 0.62 },
+    sub: { ratio: 0.5, level: 0.85 },
+    formants: HOUND_F, tract: 0.88, tilt: 3400,
+    noise: { level: 0.4, hp: 900, kind: 'gristle' },
+    env: [0.01, 0.14, 0.6, 0.3, 0.42],
   },
-  // The same animal, colder and more brittle. Higher, tighter, less meat.
+  // The same animal, colder. Still a big dog, but a leaner head and a drier
+  // throat: a little higher, a little tighter, and it cracks rather than tears.
   rimefen_hound: {
-    dur: 0.58, f0: 712, contour: [[0, 0.66], [0.035, 1.22], [0.2, 1.02], [0.46, 0.76], [1, 0.56]],
-    jitter: 0.028, open: 0.34, drive: 3.2,
-    rough: { hz: 122, depth: 0.76, wave: 'sawtooth', drift: 0.52 },
-    sub: { ratio: 0.5, level: 0.36 },
-    formants: [[640, 120, 12], [1580, 170, 10], [3200, 300, 8], [4600, 440, 5]],
-    tract: 1.24, tilt: 6000,
-    noise: { level: 0.26, hp: 3000, kind: 'crackle' },
-    env: [0.012, 0.14, 0.48, 0.22, 0.52],
+    dur: 0.78, f0: 246, contour: [[0, 0.74], [0.03, 1.14], [0.15, 0.96], [0.44, 0.66], [1, 0.52]],
+    jitter: 0.038, open: 0.3, drive: 2.9,
+    rough: { hz: 70, depth: 0.8, drift: 0.6 },
+    sub: { ratio: 0.5, level: 0.72 },
+    formants: [[420, 160, 12], [1260, 240, 9], [2100, 400, 7], [2940, 580, 4]],
+    tract: 0.96, tilt: 4200,
+    noise: { level: 0.44, hp: 1500, kind: 'crackle' },
+    env: [0.01, 0.13, 0.56, 0.26, 0.46],
   },
   // Tall and hollow. A long thin tube: low formants over a light voice, and
   // more breath than throat.
@@ -1145,7 +1212,7 @@ const VOICES = {
     rough: { hz: 96, depth: 0.74, wave: 'triangle', drift: 0.64 },
     sub: { ratio: 0.5, level: 0.24 },
     formants: [[760, 100, 12], [1520, 130, 11], [2950, 240, 9], [4200, 340, 6]],
-    tract: 1.04, tilt: 5000,
+    tract: 0.87, tilt: 5000,
     noise: { level: 0.2, hp: 2600 },
     env: [0.03, 0.2, 0.68, 0.32, 0.42],
   },
@@ -1220,7 +1287,13 @@ const VOICES = {
  */
 function veilCry(v, out, t, P, r, level) {
   const dur = P.dur / r;
-  const mouth = tractOf(v, out, P, t, dur, r);
+  // The wraith has no glottis and so no drive stage, but it goes through the
+  // same tract — which means it takes the cascade trim. Without the matching
+  // makeup it came out twenty decibels under everything else, and the audit
+  // called it inaudible.
+  let sumDb = 0;
+  for (let i = 0; i < P.formants.length; i++) sumDb += P.formants[i][2];
+  const mouth = tractOf(v, out, { ...P, makeup: Math.pow(10, (sumDb * 0.78) / 20) }, t, dur, r);
   const rough = nGain(v, 1 - P.rough.depth * 0.5);
   const rOsc = nOsc(v, 'sine', P.rough.hz);
   const rAmt = nGain(v, P.rough.depth * 0.5);
@@ -1731,7 +1804,7 @@ const CUES = {
 for (const key of Object.keys(VOICES)) {
   CUES['death_' + key] = {
     p: 9,
-    g: VOICES[key].veil ? 1.0 : VOICES[key].body ? 0.44 : 0.52,
+    g: VOICES[key].veil ? 0.55 : VOICES[key].body ? 0.68 : 0.85,
     s: VOICES[key].veil ? 0.5 : 0.34,
     f: (v, t, r) => cry(v, t, r, key),
   };
@@ -2032,6 +2105,13 @@ export const SFX = {
 
   /** Everything the game makes, before the master fader. For the audio audit. */
   get master() { return master; },
+
+  /**
+   * How hard the master compressor is working, in dB of gain reduction. The
+   * direct measurement of "is this being crushed": a bank that is staged
+   * properly sits near 0 and dips a few dB on a story beat.
+   */
+  get compression() { return comp ? comp.reduction : 0; },
 
   /** Voice profiles, for the audit and the audition bench. */
   get voices() { return VOICES; },
