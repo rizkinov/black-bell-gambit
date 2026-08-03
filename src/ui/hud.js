@@ -93,6 +93,7 @@ export class HUD {
     $('btnCodexClose').addEventListener('click', () => this.close('codex'));
     $('btnCodex').addEventListener('click', () => this.open('codex'));
     $('btnTop').addEventListener('click', () => this.setTopDown(this.h.topDown?.()));
+    $('btnFull')?.addEventListener('click', () => this.h.fullscreen?.());
     $('btnSettings').addEventListener('click', () => this.open('settings'));
     $('btnSettingsClose').addEventListener('click', () => this.close('settings'));
     $('btnUndo').addEventListener('click', () => this.h.undo?.());
@@ -140,6 +141,7 @@ export class HUD {
       if (k === 'h') this.h.hint?.();
       if (k === 'r') this.h.flip?.();
       if (k === 't') this.setTopDown(this.h.topDown?.());
+      if (k === 'f') this.h.fullscreen?.();
       if (k === 'm') this.h.toggleMute?.();
     });
   }
@@ -437,6 +439,19 @@ export class HUD {
 
   setTopDown(on) {
     $('btnTop')?.classList.toggle('on', !!on);
+  }
+
+  setFullscreen(on) {
+    const b = $('btnFull');
+    if (!b) return;
+    b.classList.toggle('on', !!on);
+    b.title = on ? 'Leave fullscreen (F)' : 'Fullscreen (F)';
+  }
+
+  /** Hide the control entirely where the browser has no element fullscreen. */
+  setFullscreenAvailable(ok) {
+    const b = $('btnFull');
+    if (b) b.style.display = ok ? '' : 'none';
   }
 
   // ── cursor ──────────────────────────────────────────────────────

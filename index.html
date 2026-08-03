@@ -37,7 +37,10 @@ body.c-lock{cursor:url('assets/cursors/lock.png') 14 14, pointer}
 body.c-blocked{cursor:url('assets/cursors/blocked.png') 14 14, not-allowed}
 button,.ui-btn{cursor:url('assets/cursors/pointer.png') 6 4, pointer}
 
-#stage{position:fixed;inset:0;display:block}
+#stage{position:fixed;inset:0;display:block;
+  /* every gesture on the board belongs to the game: no scroll, no pinch-zoom,
+     no double-tap-zoom, and no iOS long-press callout or selection */
+  touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 #hud{position:fixed;inset:0;pointer-events:none;z-index:10;
   padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
   display:grid;grid-template-columns:232px 1fr 232px;grid-template-rows:auto 1fr auto;gap:14px}
@@ -87,6 +90,15 @@ button,.ui-btn{cursor:url('assets/cursors/pointer.png') 6 4, pointer}
 .icon-btn.off img{opacity:.28;filter:grayscale(1)}
 .icon-btn.on{border-color:var(--ember);background:rgba(45,24,12,.85)}
 .icon-btn.on img{opacity:1;filter:none}
+.icon-btn svg{width:23px;height:23px;fill:none;stroke:var(--bone);stroke-width:1.7;
+  stroke-linecap:round;stroke-linejoin:round;opacity:.82}
+.icon-btn:hover svg{opacity:1}
+/* one glyph shows the way out of fullscreen, the other the way in */
+.icon-btn .fs-out{display:none}
+.icon-btn.on svg{stroke:var(--ember);opacity:1}
+.icon-btn.on .fs-in{display:none}
+.icon-btn.on .fs-out{display:inline}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
 /* ── side rails ────────────────────────────────────────────────── */
 #railL{grid-column:1;grid-row:2;align-self:end}
@@ -294,6 +306,11 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
   #railR{display:none}
   #hints{display:none}
 }
+@media (hover:none),(pointer:coarse){
+  body,body.c-attack,body.c-interact,body.c-lock,body.c-blocked,button,.ui-btn{cursor:default}
+  #hints{display:none}
+  #hoverCard{display:none}
+}
 @media (prefers-reduced-motion:reduce){
   *{animation-duration:.01ms !important;transition-duration:.06s !important}
 }
@@ -322,6 +339,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
     <button class="icon-btn" id="btnCodex" title="Bestiary (G)"><img src="assets/asset-catalog/ui-icons/action-inventory.png" alt="Bestiary"></button>
     <button class="icon-btn" id="btnUndo" title="Recant last move (Z)"><img src="assets/asset-catalog/ui-icons/action-dodge.png" alt="Undo"></button>
     <button class="icon-btn" id="btnHint" title="Read the omens (H)"><img src="assets/asset-catalog/ui-icons/action-resolve.png" alt="Hint"></button>
+    <button class="icon-btn" id="btnFull" title="Fullscreen (F)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="fs-in" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><path class="fs-out" d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg><span class="sr">Fullscreen</span></button>
     <button class="icon-btn" id="btnSettings" title="Rites &amp; settings (Esc)"><img src="assets/asset-catalog/ui-icons/action-controls.png" alt="Settings"></button>
   </div>
 

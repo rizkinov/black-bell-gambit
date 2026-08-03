@@ -15,6 +15,9 @@ const REF_ASPECT = 1.6;
 const MAX_FIT_FOV = 62;
 // Leave 6% of the frame as breathing room around the outermost corner.
 const FIT_MARGIN = 0.94;
+// Must stay below main.js TAP_SLOP_PX, so a gesture can never both orbit the
+// camera and select a square.
+const TOUCH_ORBIT_SLOP = 9;
 
 const _fitV = new THREE.Vector3();
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -113,13 +116,37 @@ export class CameraRig {
     // touch: two fingers orbit and pinch
     this._touches = new Map();
     this._onTouchStart = (e) => {
-      for (const t of e.changedTouches) this._touches.set(t.identifier, { x: t.clientX, y: t.clientY });
+      for (const t of e.changedTouches) {
+        this._touches.set(t.identifier, {
+          x: t.clientX, y: t.clientY,
+          ox: t.clientX, oy: t.clientY,   // where the finger landed, for the slop test
+          dragging: false,
+        });
+      }
     };
     this._onTouchMove = (e) => {
+      if (!this.enabled) return;
+      // One finger orbits, but only once it has clearly travelled — under that
+      // it is still a candidate tap on a square, and rotating the board out from
+      // under the player as they select would be intolerable.
       if (this._touches.size < 2) {
         for (const t of e.changedTouches) {
           const p = this._touches.get(t.identifier);
-          if (p) { p.x = t.clientX; p.y = t.clientY; }
+          if (!p) continue;
+          if (!p.dragging) {
+            if (Math.hypot(t.clientX - p.ox, t.clientY - p.oy) <= TOUCH_ORBIT_SLOP) {
+              p.x = t.clientX; p.y = t.clientY;
+              continue;
+            }
+            p.dragging = true;       // take over from here, ignoring the slop travelled
+            p.x = t.clientX; p.y = t.clientY;
+            continue;
+          }
+          e.preventDefault();
+          this.wantYaw -= (t.clientX - p.x) * 0.0055;
+          this.wantPitch = clamp(this.wantPitch - (t.clientY - p.y) * 0.0045, this.minPitch, this.maxPitch);
+          this.topDown = false;
+          p.x = t.clientX; p.y = t.clientY;
         }
         return;
       }

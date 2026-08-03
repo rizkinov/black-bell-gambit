@@ -8,6 +8,7 @@ import { PieceFactory, TIMING } from './gfx/pieces.js';
 import { VFX } from './gfx/vfx.js';
 import { CameraRig } from './gfx/camera.js';
 import { HUD } from './ui/hud.js';
+import * as Viewport from './ui/viewport.js';
 import { Versus } from './net/versus.js';
 import {
   FACTIONS, ROSTER, SPRITE_META, TEXTURE, VFX_SHEET, KILL_RITE,
@@ -150,6 +151,7 @@ async function init() {
       hud.whisper(on ? 'the causeway seen from above' : 'back down among them', 1.6);
       return on;
     },
+    fullscreen: onFullscreen,
     cursorMove: moveCursor,
     cursorConfirm: confirmCursor,
     cursorCancel: cancelCursor,
@@ -202,6 +204,7 @@ async function init() {
   rebuildRigs();
 
   bindInput();
+  bindFullscreen();
   window.addEventListener('resize', onResize);
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pagehide', () => {
@@ -746,21 +749,96 @@ function updateMusic() {
   music.play(want);
 }
 
+// ── fullscreen ────────────────────────────────────────────────────
+
+/**
+ * Toggle fullscreen. Only ever reached from a click or a keypress, which is the
+ * gesture the browser demands; a refusal is reported to the player rather than
+ * failing silently, because from their side the button simply did nothing.
+ */
+async function onFullscreen() {
+  const going = !Viewport.isActive();
+  const ok = await Viewport.toggle(document.documentElement);
+  if (!ok) {
+    hud.whisper(going ? 'this browser will not yield the screen' : 'the screen will not be given back', 2.2);
+    return;
+  }
+  Viewport.rememberPreference(going);
+  // Portrait plays fine, so a refusal here costs nothing and is not reported.
+  if (going && matchMedia('(pointer:coarse)').matches) Viewport.lockLandscape();
+  else if (!going) Viewport.unlockOrientation();
+}
+
+function bindFullscreen() {
+  hud.setFullscreenAvailable(Viewport.supported());
+  hud.setFullscreen(Viewport.isActive());
+  // Escape and F11 leave fullscreen without going through our button, so the
+  // button's state has to follow the document rather than our own last action.
+  Viewport.onChange(() => {
+    hud.setFullscreen(Viewport.isActive());
+    // Safari reports the new window size a beat after the event.
+    requestAnimationFrame(onResize);
+    setTimeout(onResize, 120);
+  });
+}
+
 // ── input ─────────────────────────────────────────────────────────
+
+// A finger that travels further than this, or rests longer than this, was
+// aiming the camera rather than choosing a square.
+const TAP_SLOP_PX = 12;
+const TAP_HOLD_MS = 650;
+
+function aimPointer(e) {
+  pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+  pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  lastPointer.x = e.clientX;
+  lastPointer.y = e.clientY;
+}
+
 function bindInput() {
   const canvas = renderer.domElement;
   canvas.addEventListener('pointermove', (e) => {
-    pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
-    pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
-    lastPointer.x = e.clientX;
-    lastPointer.y = e.clientY;
+    aimPointer(e);
     state.usingKeyboard = false;
   });
+
+  // A mouse has already aimed via pointermove, so it can act on press — that is
+  // what makes clicking feel immediate. A finger has not moved anything yet, so
+  // it must aim from the event itself, and it must wait for release to find out
+  // whether this was a tap or the start of an orbit drag.
+  let tap = null;
+  let fingers = 0;
+
   canvas.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'touch') {
+      fingers++;
+      tap = fingers === 1
+        ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() }
+        : null;                       // a second finger means camera, never select
+      return;
+    }
     if (e.button !== 0) return;
     if (hud.anyOverlayOpen) return;
+    aimPointer(e);
     onClick();
   });
+
+  const endTouch = (e, cancelled) => {
+    if (e.pointerType !== 'touch') return;
+    fingers = Math.max(0, fingers - 1);
+    if (!tap || e.pointerId !== tap.id) { tap = null; return; }
+    const t = tap;
+    tap = null;
+    if (cancelled || hud.anyOverlayOpen) return;
+    if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_SLOP_PX) return;
+    if (performance.now() - t.t > TAP_HOLD_MS) return;
+    state.usingKeyboard = false;
+    aimPointer(e);
+    onClick();
+  };
+  canvas.addEventListener('pointerup', (e) => endTouch(e, false));
+  canvas.addEventListener('pointercancel', (e) => endTouch(e, true));
 }
 
 /**
