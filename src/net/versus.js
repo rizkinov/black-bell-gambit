@@ -95,13 +95,28 @@ export class Versus extends EventTarget {
     return (await r.json()).rooms || [];
   }
 
+  /**
+   * Adopt a server state. `seat` must come from the server every time, never be
+   * cached from join: a rematch swaps the seats so neither side plays the same
+   * colour forever, and a stale seat makes this client reject the opponent's
+   * moves on the DataChannel and report the wrong winner.
+   */
+  _adopt(st) {
+    this.state = st;
+    if (Number.isInteger(st.you)) {
+      this.seat = st.you;
+      this._polite = st.you === 1;
+    }
+  }
+
   _enter(d, seat) {
     this.roomId = d.roomId;
     this.token = d.token;
     this.seat = seat;
-    this.state = d.state;
+    this._adopt(d.state);
     // The impolite peer makes the offer; the polite one always answers. That is
-    // what stops both sides offering at once (glare).
+    // what stops both sides offering at once (glare). Fixed for the life of the
+    // peer connection — only _adopt's initial call may set it.
     this._polite = seat === 1;
     this._closed = false;
     this.emit('state', d.state);
@@ -146,7 +161,9 @@ export class Versus extends EventTarget {
       const d = await this._post('state');
       const prevPhase = this.state && this.state.phase;
       const prevRound = this.state && this.state.round;
-      this.state = d.state;
+      const wasPolite = this._polite;
+      this._adopt(d.state);
+      this._polite = wasPolite;      // the peer connection outlives the seats
       if (d.oppAlive !== this.oppAlive) {
         this.oppAlive = d.oppAlive;
         this.emit('peer', { alive: d.oppAlive, connected: this.connected });
@@ -196,7 +213,9 @@ export class Versus extends EventTarget {
   async reportResult(winnerSeat, reason) {
     try {
       const d = await this._post('result', { winnerSeat, reason });
-      this.state = d.state;
+      const wasPolite = this._polite;
+      this._adopt(d.state);
+      this._polite = wasPolite;
       this.emit('state', d.state);
     } catch { /* the opponent's report will stand in */ }
   }
@@ -204,7 +223,9 @@ export class Versus extends EventTarget {
   async requestRematch() {
     try {
       const d = await this._post('rematch');
-      this.state = d.state;
+      const wasPolite = this._polite;
+      this._adopt(d.state);
+      this._polite = wasPolite;
       if (d.state.phase === 'playing') this.movesSeen = 0;
       this.emit('state', d.state);
     } catch { /* transient */ }

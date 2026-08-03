@@ -31,7 +31,151 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 
+/**
+ * Dev-only in-memory stand-in for /api/versus.
+ *
+ * The production function needs Upstash. This lets versus be exercised locally
+ * with two tabs and no credentials. It lives HERE, in the dev server, rather
+ * than as a fallback inside api/versus.js on purpose: serverless invocations do
+ * not share memory, so an in-process store would be quietly broken in
+ * production, which is worse than not existing.
+ */
+const rooms = new Map();          // id -> room
+const sigs = new Map();           // `${id}:${seat}` -> string[]
+const moves = new Map();          // id -> uci[]
+const beats = new Map();          // `${id}:${seat}` -> ms
+const nowS = () => Math.floor(Date.now() / 1000);
+const rid = () => {
+  const c = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  return Array.from({ length: 4 }, () => c[(Math.random() * c.length) | 0]).join('');
+};
+const pub = (room, you) => ({
+  id: room.id, phase: room.phase, you, yourSide: you === 0 ? 0 : 1,
+  players: room.players.map(p => (p ? { name: p.name } : null)),
+  startFen: room.startFen, result: room.result, endReason: room.endReason,
+  winnerSeat: room.winnerSeat, rematch: room.rematch, round: room.round,
+  version: room.version,
+});
+
+function devVersus(b) {
+  const room = b.roomId ? rooms.get(String(b.roomId).toUpperCase()) : null;
+  const you = room ? room.players.findIndex(p => p && p.token === b.token) : -1;
+  switch (b.action) {
+    case 'ice':
+      return { iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }] };
+    case 'create': {
+      const id = rid();
+      const token = Math.random().toString(16).slice(2);
+      const r = {
+        id, players: [{ name: b.playerName, token }], phase: 'waiting',
+        startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
+        result: null, endReason: null, winnerSeat: null,
+        rematch: [false, false], round: 1, version: 0, createdAt: nowS(),
+      };
+      rooms.set(id, r); moves.set(id, []);
+      return { roomId: id, token, state: pub(r, 0) };
+    }
+    case 'lobby':
+      return { rooms: [...rooms.values()].filter(r => r.phase === 'waiting')
+        .map(r => ({ id: r.id, name: `${r.players[0].name}'s causeway`, hasPass: false })) };
+    case 'join': {
+      if (!room) return { __status: 404, error: 'no-room' };
+      if (room.phase !== 'waiting' || room.players.length >= 2) return { __status: 409, error: 'room-full' };
+      const token = Math.random().toString(16).slice(2);
+      room.players.push({ name: b.playerName, token });
+      room.phase = 'playing'; room.version++;
+      return { roomId: room.id, token, state: pub(room, 1) };
+    }
+    case 'state': {
+      if (!room) return { __status: 404, error: 'no-room' };
+      if (you < 0) return { __status: 403, error: 'bad-token' };
+      const t = beats.get(`${room.id}:${1 - you}`) || 0;
+      return { state: pub(room, you), oppAlive: room.players.length < 2 || Date.now() - t < 25000 };
+    }
+    case 'heartbeat':
+      if (room && you >= 0) beats.set(`${room.id}:${you}`, Date.now());
+      return { ok: true };
+    case 'signal': {
+      if (!room || you < 0) return { __status: 404, error: 'no-room' };
+      const k = `${room.id}:${you}`;
+      if (b.reset) sigs.set(k, []);
+      if (!sigs.has(k)) sigs.set(k, []);
+      sigs.get(k).push(JSON.stringify(b.payload || {}));
+      return { ok: true };
+    }
+    case 'signals': {
+      if (!room || you < 0) return { __status: 404, error: 'no-room' };
+      const list = sigs.get(`${room.id}:${1 - you}`) || [];
+      const cursor = Number.isInteger(b.cursor) && b.cursor >= 0 ? b.cursor : 0;
+      const slice = list.slice(cursor);
+      return { msgs: slice.map(m => JSON.parse(m)), cursor: cursor + slice.length, len: list.length };
+    }
+    case 'move': {
+      if (!room || you < 0) return { __status: 403, error: 'bad-token' };
+      if (room.phase !== 'playing') return { __status: 409, error: 'not-playing' };
+      const list = moves.get(room.id) || [];
+      if (b.ply % 2 !== you) return { __status: 409, error: 'not-your-turn' };
+      if (list.length !== b.ply) return { __status: 409, error: 'out-of-sync', moves: list, expectedPly: list.length };
+      list.push(String(b.uci).toLowerCase());
+      moves.set(room.id, list);
+      return { ok: true, ply: list.length };
+    }
+    case 'moves': {
+      if (!room || you < 0) return { __status: 403, error: 'bad-token' };
+      const from = Number.isInteger(b.from) && b.from >= 0 ? b.from : 0;
+      return { moves: (moves.get(room.id) || []).slice(from), from };
+    }
+    case 'result': {
+      if (!room || you < 0) return { __status: 403, error: 'bad-token' };
+      if (room.phase === 'playing') {
+        room.winnerSeat = (b.winnerSeat === 0 || b.winnerSeat === 1) ? b.winnerSeat : null;
+        room.result = room.winnerSeat === null ? 'draw' : 'win';
+        room.endReason = b.reason || null;
+        room.phase = 'over'; room.version++;
+      }
+      return { state: pub(room, you) };
+    }
+    case 'rematch': {
+      if (!room || you < 0) return { __status: 403, error: 'bad-token' };
+      room.rematch[you] = true;
+      if (room.rematch[0] && room.rematch[1]) {
+        room.rematch = [false, false]; room.round++; room.phase = 'playing';
+        room.result = room.endReason = room.winnerSeat = null;
+        room.players.reverse(); moves.set(room.id, []);
+      }
+      room.version++;
+      return { state: pub(room, room.players.findIndex(p => p && p.token === b.token)) };
+    }
+    case 'leave': {
+      if (room && you >= 0) {
+        if (room.phase === 'waiting') rooms.delete(room.id);
+        else if (room.phase === 'playing') {
+          room.winnerSeat = 1 - you; room.result = 'win';
+          room.endReason = 'abandoned'; room.phase = 'over'; room.version++;
+        }
+      }
+      return { ok: true };
+    }
+    default:
+      return { __status: 400, error: 'bad-action' };
+  }
+}
+
 const server = createServer((req, res) => {
+  if (req.url === '/api/versus' && req.method === 'POST') {
+    let body = '';
+    req.on('data', (c) => { body += c; if (body.length > 65536) req.destroy(); });
+    req.on('end', () => {
+      let out;
+      try { out = devVersus(JSON.parse(body || '{}')); } catch (e) { out = { __status: 400, error: 'bad-json' }; }
+      const status = out.__status || 200;
+      delete out.__status;
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(out));
+    });
+    return;
+  }
+
   let urlPath;
   try {
     urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);

@@ -146,9 +146,10 @@ button,.ui-btn{cursor:url('assets/cursors/pointer.png') 6 4, pointer}
 
 /* title */
 #title .sheet{text-align:center;width:min(620px,92vw)}
-#title h1{font-family:var(--display);font-size:clamp(30px,6.4vw,58px);letter-spacing:.16em;line-height:.98;
+#title h1{font-family:var(--display);font-size:clamp(26px,5.1vw,46px);letter-spacing:.13em;line-height:1.06;
   color:var(--bone);text-shadow:0 0 60px rgba(224,102,42,.28),0 4px 0 #000}
-#title h1 em{display:block;font-size:.4em;letter-spacing:.42em;color:var(--ember);font-style:normal;margin-top:14px}
+#title h1 em{display:block;font-family:var(--mono);font-size:11.5px;letter-spacing:.34em;
+  color:var(--ember);font-style:normal;margin-top:16px;text-transform:uppercase}
 #title .flavour{margin:20px auto 26px;max-width:46ch;font-size:12.5px;line-height:1.9;color:var(--bone-dim);font-style:italic}
 .choices{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:16px 0}
 .choice{padding:14px 12px;border:1px solid var(--edge);border-radius:2px;background:rgba(0,0,0,.4);
@@ -276,7 +277,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 /* loading */
 #boot{position:fixed;inset:0;z-index:60;display:grid;place-items:center;background:#050506;transition:opacity .7s}
 #boot.gone{opacity:0;pointer-events:none}
-#boot .mark{font-family:var(--display);font-size:17px;letter-spacing:.42em;color:var(--bone-dim);text-align:center}
+#boot .mark{font-family:var(--display);font-size:16px;letter-spacing:.30em;color:var(--bone-dim);text-align:center}
 #boot .bar{width:min(260px,60vw);height:1px;background:rgba(217,207,190,.12);margin:22px auto 0;overflow:hidden}
 #boot .fill{height:100%;width:0;background:linear-gradient(90deg,var(--blood),var(--ember));transition:width .3s}
 #boot .what{font-size:11px;letter-spacing:.16em;color:#5d574d;margin-top:12px;text-align:center;min-height:12px}
@@ -365,7 +366,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 <!-- ── TITLE ─────────────────────────────────────────────────────── -->
 <div class="overlay open" id="title">
   <div class="sheet">
-    <h1>THE BLACK BELL<em>Gambit</em></h1>
+    <h1>THE BLACK BELL GAMBIT<em>An endless battle on the causeway</em></h1>
     <p class="flavour">Two hosts were sworn to the same bell. When it cracked, both
       claimed the silence. They have been settling it on this causeway for
       eleven hundred years, one flagstone at a time, and neither has ever
@@ -493,7 +494,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 <!-- ── BOOT ──────────────────────────────────────────────────────── -->
 <div id="boot">
   <div>
-    <div class="mark">THE BLACK BELL</div>
+    <div class="mark">THE BLACK BELL GAMBIT</div>
     <div class="bar"><div class="fill" id="bootFill"></div></div>
     <div class="what" id="bootWhat">waking the causeway</div>
   </div>
