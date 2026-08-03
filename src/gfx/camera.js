@@ -4,6 +4,19 @@ const _v = new THREE.Vector3();
 const _target = new THREE.Vector3();
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+// Board half-width in world units (BOARD_HALF in board.js), and the top of a
+// standing piece, which is what actually clips on the back rank.
+const FIT_HALF = 4.0;
+const FIT_TOP = 0.95;
+// The framing the game was authored against: a normal desktop window.
+const REF_ASPECT = 1.6;
+// Past this the lens reads as a fisheye, so distance takes over instead.
+const MAX_FIT_FOV = 62;
+// Leave 6% of the frame as breathing room around the outermost corner.
+const FIT_MARGIN = 0.94;
+
+const _fitV = new THREE.Vector3();
 const lerp = (a, b, t) => a + (b - a) * t;
 const shortAngle = (a) => {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -36,6 +49,14 @@ export class CameraRig {
     this.maxPitch = 1.53;
     this.minDist = 6.5;
     this.maxDist = 20;
+
+    // The authored fov; fitToAspect only ever widens from here, never below it.
+    this.baseFov = camera.fov;
+    this.fitFov = camera.fov;
+    this.fitDist = this.dist;
+    this._aspect = camera.aspect || 1.6;
+    // Scratch camera for the fit solve, so the live one is never disturbed.
+    this._fitCam = camera.clone();
 
     // additive cinematic layer
     this._pushIn = 0;
@@ -152,15 +173,93 @@ export class CameraRig {
       this._savedPitch = this.wantPitch;
       this._savedDist = this.wantDist;
       this.wantPitch = 1.50;
-      this.wantDist = 10.4;
+      // Straight down presents the board square-on, so it needs its own solve —
+      // the standing-view fit distance does not carry over.
+      this.wantDist = Math.max(10.4, this._solveFit(this._aspect, this.fitFov, 1.50, this.wantYaw));
     } else {
       this.wantPitch = this._savedPitch ?? 0.68;
-      this.wantDist = this._savedDist ?? 11.2;
+      this.wantDist = Math.max(this._savedDist ?? 11.2, this.fitDist);
     }
     return going;
   }
 
   get isTopDown() { return !!this.topDown; }
+
+  /**
+   * Smallest orbit distance at which all four board corners stay inside the
+   * frame, for a given lens and attitude.
+   *
+   * Solved numerically rather than in closed form: the board is viewed at a
+   * pitch, so its near corners sit far closer to the camera than the centre
+   * does and project much wider. A formula based on the centre distance
+   * under-shoots by around 20% and still clips the front rank.
+   *
+   * Screen extent falls off very nearly as 1/distance, so scaling the estimate
+   * by (overshoot / target) converges in a handful of passes.
+   */
+  _solveFit(aspect, fov, pitch, yaw) {
+    const c = this._fitCam;
+    c.fov = fov; c.aspect = aspect;
+    c.near = this.camera.near; c.far = this.camera.far;
+    c.updateProjectionMatrix();
+
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const sy = Math.sin(yaw), cy = Math.cos(yaw);
+    let d = clamp(this.wantDist, this.minDist, this.maxDist);
+
+    for (let i = 0; i < 10; i++) {
+      c.position.set(sy * cp * d, sp * d, cy * cp * d).add(this.center);
+      c.lookAt(this.center);
+      c.updateMatrixWorld(true);
+
+      let worst = 0;
+      for (let s = 0; s < 4; s++) {
+        const x = (s & 1 ? 1 : -1) * FIT_HALF;
+        const z = (s & 2 ? 1 : -1) * FIT_HALF;
+        for (const y of [0, FIT_TOP]) {
+          _fitV.set(x, y, z).project(c);
+          worst = Math.max(worst, Math.abs(_fitV.x), Math.abs(_fitV.y));
+        }
+      }
+      if (!Number.isFinite(worst) || worst < 1e-4) break;
+      const next = clamp(d * (worst / FIT_MARGIN), this.minDist, this.maxDist);
+      const settled = Math.abs(next - d) < 0.01;
+      d = next;
+      if (settled) break;
+    }
+    return d;
+  }
+
+  /**
+   * Keep the whole board on screen whatever the viewport shape.
+   *
+   * PerspectiveCamera.fov is VERTICAL, so the horizontal field narrows with the
+   * aspect ratio. On a portrait phone (393x852, aspect 0.46) the authored 46 deg
+   * at distance 11.2 shows about +-2.2 world units of a board that is +-4 wide,
+   * so the a- and h-files fall off the sides.
+   *
+   * Correcting by fov alone would need roughly 111 deg (a fisheye); by distance
+   * alone, so far back the pieces become specks. So do both: widen the lens up
+   * to a hard 62 deg ceiling, then make up the shortfall with distance.
+   */
+  fitToAspect(aspect, { instant = false } = {}) {
+    this._aspect = aspect;
+    const wide = clamp(this.baseFov * Math.sqrt(REF_ASPECT / aspect), this.baseFov, MAX_FIT_FOV);
+    this.fitFov = wide;
+    if (Math.abs(this.camera.fov - wide) > 0.01) {
+      this.camera.fov = wide;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.fitDist = this._solveFit(aspect, wide, this.wantPitch, this.wantYaw);
+
+    // Only ever pull back to fit. Deliberate zooming in stays the player's call.
+    if (this.wantDist < this.fitDist) {
+      this.wantDist = this.fitDist;
+      if (instant) this.dist = this.fitDist;
+    }
+    return this.fitDist;
+  }
 
   /** Lean the frame toward a world point for a moment. */
   focusOn(worldPos, { weight = 0.5, push = 1.4, hold = 0.9 } = {}) {

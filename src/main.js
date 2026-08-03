@@ -377,6 +377,7 @@ function buildRenderer() {
 
   rig = new CameraRig(camera, canvas, { shake: settings.shake });
   rig.faceSide(0, { instant: true });
+  rig.fitToAspect(window.innerWidth / window.innerHeight, { instant: true });
 
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
@@ -1458,6 +1459,9 @@ function onResize() {
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
   post.setSize(w, h, renderer.getPixelRatio());
+  // Widens the lens and pulls back when the viewport turns portrait, so the
+  // outer files never fall off the sides. No-op on a landscape window.
+  rig?.fitToAspect(w / h);
 }
 
 function onVisibility() {
