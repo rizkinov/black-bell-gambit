@@ -204,11 +204,21 @@ body.veiled #hud{visibility:hidden}
 /* On a short screen the sheet scrolls, and a primary action that scrolls out
    of sight reads as a dead end. Pin it to the sheet's bottom edge and let the
    prose pass underneath. Bleeds through the sheet padding via negative margins
-   so it sits flush rather than floating in a gutter. */
+   so it sits flush rather than floating in a gutter.
+
+   The block itself is opaque. It used to fade in over its own top third, which
+   meant the difficulty row scrolled up INTO the buttons and sat there half
+   visible through them — two things drawn in the same place, which reads as a
+   layout fault rather than as a pinned control. The dissolve belongs above the
+   buttons, not across them: `::before` is a band of the sheet's own colour that
+   the passing content fades into, so what is underneath goes quietly and what
+   is pinned stands on solid ground. */
 .cta{position:sticky;bottom:calc(var(--pad-y) * -1);z-index:2;
   margin:0 calc(var(--pad-x) * -1) calc(var(--pad-y) * -1);
   padding:12px var(--pad-x) var(--pad-y);
-  background:linear-gradient(180deg,rgba(9,8,9,0),rgba(9,8,9,.96) 34%)}
+  background:rgb(9,8,9)}
+.cta::before{content:'';position:absolute;left:0;right:0;bottom:100%;height:42px;
+  pointer-events:none;background:linear-gradient(180deg,rgba(9,8,9,0),rgb(9,8,9))}
 .cta .big-btn{margin-top:0}
 
 /* versus */
