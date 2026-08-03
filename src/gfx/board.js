@@ -21,6 +21,27 @@ const _c = new THREE.Color();
 /** Seconds between uploads of the stain canvas. See `_syncBlood`. */
 const BLOOD_UPLOAD_PERIOD = 0.1;
 
+/**
+ * Where on the stain canvas a world point lands. Returns null off the board.
+ *
+ * The canvas is uploaded flipped — THREE.CanvasTexture sets flipY, which is what
+ * makes an image look upright on a plane's default UVs — so the texture's v = 0
+ * is the canvas's LAST row, not its first. Painting straight at `v * size` put
+ * every drop on the wrong side of the causeway: a body that fell on the first
+ * rank pooled on the eighth, and the blood always ran from whoever was standing
+ * opposite. Rank mirrored, file correct, which is why it read as "the other
+ * side" rather than as noise.
+ *
+ * Exported for the test: this is arithmetic, and it can be checked without a
+ * canvas, a renderer or a screen.
+ */
+export function bloodCanvasPoint(worldX, worldZ, size) {
+  const u = worldX / (TILE * 8) + 0.5;
+  const v = 0.5 - worldZ / (TILE * 8);
+  if (u < -0.06 || u > 1.06 || v < -0.06 || v > 1.06) return null;
+  return { cx: u * size, cy: (1 - v) * size };
+}
+
 /** Engine square index (0 = a1, 63 = h8) -> world position of the tile centre. */
 export function tileToWorld(i, out = new THREE.Vector3()) {
   return out.set(((i & 7) - 3.5) * TILE, 0, (3.5 - (i >> 3)) * TILE);
@@ -341,11 +362,9 @@ export class Arena {
    */
   stainWorld(worldX, worldZ, amount = 1, colorHex = 0x8e1420, seed = Math.random()) {
     const { ctx, size, tex } = this.blood;
-    const u = worldX / (TILE * 8) + 0.5;
-    const v = 0.5 - worldZ / (TILE * 8);
-    if (u < -0.06 || u > 1.06 || v < -0.06 || v > 1.06) return;
-    const cx = u * size;
-    const cy = v * size;
+    const p = bloodCanvasPoint(worldX, worldZ, size);
+    if (!p) return;
+    const { cx, cy } = p;
     const px = size / 8;
 
     const col = new THREE.Color(colorHex);

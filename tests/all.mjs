@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
 const dir = import.meta.dirname;
-const suites = ['creatures.mjs', 'rig.mjs', 'sfx.mjs', 'perft.mjs'];
+const suites = ['creatures.mjs', 'rig.mjs', 'board.mjs', 'sfx.mjs', 'perft.mjs'];
 let failed = 0;
 
 for (const s of suites) {
