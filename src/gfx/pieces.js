@@ -21,6 +21,32 @@ export const TIMING = {
   spawn:    0.60,
 };
 
+/**
+ * How big a rank badge is on screen, in CSS pixels: a fraction of the shorter
+ * side of the viewport, between two hard bounds.
+ *
+ * A badge is a label, not scenery, so it is sized in pixels and not in board
+ * units. As a fixed world quad it inherited whatever distance the camera fit
+ * solve happened to settle on, and on a phone that is brutal: fitToAspect pulls
+ * back to 17.7 units in portrait, landing the plate at 11 CSS px with about 5 px
+ * of ink in it. The same quad is 26 px on a desktop window.
+ *
+ * The shorter side, because that is the one that decides how large the board can
+ * be drawn at all. Measured against height alone, a portrait phone — narrow, but
+ * tall — asked for a 31 px badge on a board only 49 px to a file, and the pieces
+ * disappeared under their own labels.
+ *
+ * The floor is the readability one and the ceiling stops a large window turning
+ * the board into a sheet of icons. On a short landscape phone the floor is
+ * larger than the back rank's on-screen spacing, so the last two ranks overlap
+ * slightly; a legible badge partly covered by the one in front of it beats a
+ * clear one nobody can read, and the badge that stays whole is the near one,
+ * which is the piece the player is reaching for.
+ */
+const BADGE_PX = { frac: 0.038, min: 24, max: 44 };
+/** The quad size the framing was authored around, on a normal desktop window. */
+const BADGE_BASE = 0.27;
+
 /** Board units. Roster heights are multiplied by this to sit on a 1.0 tile. */
 export const PIECE_SCALE = 0.88;
 export const MAX_PIECE_WIDTH = 1.12;
@@ -60,36 +86,77 @@ const GLYPH = {
 };
 const GLYPH_LETTER = { [KING]: 'K', [QUEEN]: 'Q', [ROOK]: 'R', [BISHOP]: 'B', [KNIGHT]: 'N', [PAWN]: 'P' };
 
+/**
+ * Draw one glyph as large as the plate will hold.
+ *
+ * A font size is an em box, and the ink inside it is only ever some fraction of
+ * that — a different fraction per glyph, and different again on whichever font
+ * the platform actually has. Sizing by font alone therefore left the plate
+ * mostly empty: the old 0.62em chess glyph inked about 0.41 of the badge.
+ * Measuring the ink and scaling to it is what makes "fills the plate" true
+ * instead of hopeful, and it costs nothing — this runs twelve times, at boot.
+ *
+ * The ink box has to sit inside a circle, so it is the diagonal that binds:
+ * `radius` is the circle the ink's bounding box must fit within.
+ */
+function fillGlyph(c, glyph, font, cx, cy, radius) {
+  c.font = font(100);
+  const m = c.measureText(glyph);
+  const w = m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
+  const h = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
+  const diag = Math.hypot(w, h);
+  // No ink metrics is a broken measure, not a small glyph: fall back to the em box.
+  c.font = font(diag > 1 ? (100 * radius * 2) / diag : radius * 1.2);
+
+  const q = c.measureText(glyph);
+  const qw = q.actualBoundingBoxLeft + q.actualBoundingBoxRight;
+  const qh = q.actualBoundingBoxAscent + q.actualBoundingBoxDescent;
+  if (!(qw > 0) || !(qh > 0)) {
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(glyph, cx, cy);
+    return;
+  }
+  // Centre the ink, not the em box — the two are not the same point, which is
+  // what the old hand-tuned baseline nudges were compensating for.
+  c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  c.fillText(glyph,
+    cx - (q.actualBoundingBoxRight - q.actualBoundingBoxLeft) / 2,
+    cy + (q.actualBoundingBoxAscent - q.actualBoundingBoxDescent) / 2);
+}
+
 function makeGlyphTexture(type, faction) {
   const S = 192;
   const cv = document.createElement('canvas');
   cv.width = cv.height = S;
   const c = cv.getContext('2d');
   const accent = `#${faction.rimLight.toString(16).padStart(6, '0')}`;
+  // The plate fills the quad it is mapped onto. Every pixel of padding here is
+  // a pixel the badge occupies on screen without carrying any rank in it.
+  const R = S * 0.47;
 
   // a struck plate, so the glyph reads on both light and dark flagstones
   c.beginPath();
-  c.arc(S / 2, S / 2, S * 0.44, 0, Math.PI * 2);
-  c.fillStyle = 'rgba(6,7,9,0.82)';
+  c.arc(S / 2, S / 2, R, 0, Math.PI * 2);
+  c.fillStyle = 'rgba(6,7,9,0.86)';
   c.fill();
-  c.lineWidth = S * 0.035;
+  c.lineWidth = S * 0.03;
   c.strokeStyle = accent;
   c.globalAlpha = 0.9;
   c.stroke();
   c.globalAlpha = 1;
 
-  c.textAlign = 'center';
-  c.textBaseline = 'middle';
   c.fillStyle = '#f2e9da';
-  c.font = `${Math.round(S * 0.62)}px "Apple Symbols", "Segoe UI Symbol", "DejaVu Sans", serif`;
   const glyph = GLYPH[type];
-  const m = c.measureText(glyph);
+  c.font = `100px "Apple Symbols", "Segoe UI Symbol", "DejaVu Sans", serif`;
   // Some platforms have no chess glyphs; fall back to algebraic letters.
-  if (m.width < S * 0.12) {
-    c.font = `700 ${Math.round(S * 0.5)}px ui-monospace, Menlo, monospace`;
-    c.fillText(GLYPH_LETTER[type], S / 2, S / 2 + S * 0.02);
+  const has = c.measureText(glyph).width > 12;
+  const inner = R * 0.88;   // clear of the ring
+  if (has) {
+    fillGlyph(c, glyph, (px) => `${px}px "Apple Symbols", "Segoe UI Symbol", "DejaVu Sans", serif`,
+      S / 2, S / 2, inner);
   } else {
-    c.fillText(glyph, S / 2, S / 2 + S * 0.04);
+    fillGlyph(c, GLYPH_LETTER[type], (px) => `700 ${px}px ui-monospace, Menlo, monospace`,
+      S / 2, S / 2, inner);
   }
 
   const tex = new THREE.CanvasTexture(cv);
@@ -140,6 +207,13 @@ export class PieceFactory {
     // NOT be pre-rotated into the ground plane.
     this.badgeGeo = new THREE.PlaneGeometry(1, 1);
     this._badgeTex = new Map();
+    // World units per unit of distance, per badge pixel. Solved once a frame
+    // from the live lens, since fitToAspect moves the fov as the window turns.
+    this.viewportW = opts.viewportW || (typeof window !== 'undefined' ? window.innerWidth : 1440);
+    this.viewportH = opts.viewportH || (typeof window !== 'undefined' ? window.innerHeight : 900);
+    this.badgeUnit = BADGE_BASE / 11;
+    this._camPos = new THREE.Vector3();
+    this._camDir = new THREE.Vector3(0, 0, -1);
 
     this.hitboxes = [];
     this.rigs = new Set();
@@ -302,7 +376,14 @@ export class PieceFactory {
     this.clearCorpses();
   }
 
+  /** The canvas is the window, so the badge floor is in window pixels. */
+  setViewport(w, h) {
+    if (w > 0) this.viewportW = w;
+    if (h > 0) this.viewportH = h;
+  }
+
   update(dt, t, camera) {
+    this._syncBadgeMetric(camera);
     for (const p of this.rigs) p.update(dt, t, camera);
     for (let i = this.corpses.length - 1; i >= 0; i--) {
       const c = this.corpses[i];
@@ -313,6 +394,28 @@ export class PieceFactory {
         this.corpses.splice(i, 1);
       }
     }
+  }
+
+  /**
+   * How wide one badge pixel is, one world unit from the lens. A badge a given
+   * distance away then scales by nothing more than a multiply.
+   *
+   * The size is chosen off the shorter side but converted through the vertical
+   * fov and the viewport height, since that is the axis the projection divides
+   * by. The drawing buffer's pixel ratio deliberately plays no part: a badge is
+   * measured against the window the player is looking at, not against however
+   * many samples the quality governor is currently spending on it.
+   */
+  _syncBadgeMetric(camera) {
+    if (!camera) return;
+    const side = Math.min(this.viewportW, this.viewportH);
+    const px = Math.min(BADGE_PX.max, Math.max(BADGE_PX.min, side * BADGE_PX.frac));
+    this.badgeUnit = (px * 2 * Math.tan(camera.fov * Math.PI / 360)) / this.viewportH;
+    camera.getWorldPosition(this._camPos);
+    camera.getWorldDirection(this._camDir);
+    // Every body hangs off this one group, so resolve it once rather than
+    // letting thirty-two rigs each walk the same branch back up to the scene.
+    this.group.updateWorldMatrix(true, false);
   }
 
   dispose() {
@@ -535,13 +638,30 @@ export class PieceRig {
       this.root.getWorldQuaternion(_rq).invert();
       this.badge.quaternion.copy(_rq).multiply(_bq);
 
+      // Hold the same size on screen wherever the body stands, so a back-rank
+      // badge reads as well as a front-rank one and neither depends on how far
+      // the fit solve had to pull the camera back for this window.
+      // Perspective divides by depth along the view axis, not by how far away
+      // the piece is, so that is what the size has to track: measured by
+      // distance instead, a badge out at the corner of a wide window came back
+      // a tenth larger than one in the middle.
+      const f = this.factory;
+      _v2.copy(this.root.position);
+      _v2.y += this.height;
+      _v2.applyMatrix4(f.group.matrixWorld);
+      const size = f.badgeUnit * Math.max(0.5, _v2.sub(f._camPos).dot(f._camDir));
+      this.badge.scale.setScalar(size);
+
       // It rides above the head, so nothing can ever occlude it: anything
       // nearer to the camera is also lower on screen. How high depends on the
       // angle — looking straight down, a tall badge is thrown outward by
-      // perspective, so it drops to just clear the crown.
+      // perspective, so it drops to just clear the crown. Growth is anchored to
+      // the bottom edge, so a bigger badge rises off the head instead of
+      // settling over it.
       _v1.set(0, 1, 0).applyQuaternion(_bq);
       const upright = Math.min(1, Math.abs(_v1.y));
-      this.badge.position.y = this.height + 0.055 + 0.105 * upright;
+      this.badge.position.y = this.height + 0.055 + 0.105 * upright
+        + (size - BADGE_BASE) * 0.5;
     }
 
     // Head tracking: the target if there is one, otherwise the camera.

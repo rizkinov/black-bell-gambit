@@ -1962,6 +1962,8 @@ function onResize() {
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
   post.setSize(w, h, pr);
+  // Rank badges are sized in window pixels, not board units.
+  factory?.setViewport(w, h);
   // Widens the lens and pulls back when the viewport turns portrait, so the
   // outer files never fall off the sides. No-op on a landscape window.
   rig?.fitToAspect(w / h);
