@@ -803,22 +803,25 @@ function bindFullscreen() {
 
 // ── input ─────────────────────────────────────────────────────────
 
-// A finger that travels further than this, or rests longer than this, was
-// aiming the camera rather than choosing a square.
+// A finger that travels further than this was aiming the camera rather than
+// choosing a square. Must match TOUCH_ORBIT_SLOP in camera.js: a tap is
+// accepted at or under it, an orbit engages strictly past it.
 const TAP_SLOP_PX = 12;
-const TAP_HOLD_MS = 650;
+// Only to reject a finger left resting on the glass. A deliberate, stationary
+// tap can be slow, and swallowing it would feel like a dropped input.
+const TAP_HOLD_MS = 1500;
 
-function aimPointer(e) {
-  pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
-  pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
-  lastPointer.x = e.clientX;
-  lastPointer.y = e.clientY;
+function aimPointer(x, y) {
+  pointer.x = (x / window.innerWidth) * 2 - 1;
+  pointer.y = -(y / window.innerHeight) * 2 + 1;
+  lastPointer.x = x;
+  lastPointer.y = y;
 }
 
 function bindInput() {
   const canvas = renderer.domElement;
   canvas.addEventListener('pointermove', (e) => {
-    aimPointer(e);
+    aimPointer(e.clientX, e.clientY);
     state.usingKeyboard = false;
   });
 
@@ -829,23 +832,25 @@ function bindInput() {
   let tap = null;
   let fingers = 0;
 
+  const down = new Set();             // live touch ids, so a lift can never be missed
+
   canvas.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'touch') {
-      fingers++;
-      tap = fingers === 1
+      down.add(e.pointerId);
+      tap = down.size === 1
         ? { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() }
         : null;                       // a second finger means camera, never select
       return;
     }
     if (e.button !== 0) return;
     if (hud.anyOverlayOpen) return;
-    aimPointer(e);
+    aimPointer(e.clientX, e.clientY);
     onClick();
   });
 
   const endTouch = (e, cancelled) => {
     if (e.pointerType !== 'touch') return;
-    fingers = Math.max(0, fingers - 1);
+    down.delete(e.pointerId);
     if (!tap || e.pointerId !== tap.id) { tap = null; return; }
     const t = tap;
     tap = null;
@@ -853,11 +858,17 @@ function bindInput() {
     if (Math.hypot(e.clientX - t.x, e.clientY - t.y) > TAP_SLOP_PX) return;
     if (performance.now() - t.t > TAP_HOLD_MS) return;
     state.usingKeyboard = false;
-    aimPointer(e);
+    // Aim at where the finger LANDED, not where it left. Within the slop those
+    // differ by up to 12px, which near a square's edge is a different square.
+    aimPointer(t.x, t.y);
     onClick();
   };
-  canvas.addEventListener('pointerup', (e) => endTouch(e, false));
-  canvas.addEventListener('pointercancel', (e) => endTouch(e, true));
+  // On window, not the canvas: a finger that lands on the board and lifts over
+  // the HUD never delivers pointerup to the canvas, and the id would stay in
+  // the live set forever — every later tap would look like a second finger and
+  // be discarded for the rest of the session.
+  window.addEventListener('pointerup', (e) => endTouch(e, false));
+  window.addEventListener('pointercancel', (e) => endTouch(e, true));
 }
 
 /**
@@ -1477,6 +1488,15 @@ function cancelCursor() {
 }
 
 function updateHover() {
+  // There is no hover on a touch screen: the "pointer" is wherever the last tap
+  // landed, so this would paint a phantom highlight on a square the player is
+  // not touching — and pay for a full raycast every frame to do it.
+  if (touchDevice && !state.usingKeyboard) {
+    hud.setCursor('');
+    hud.setHover(null);
+    arena.setHoverSquare(state.selected >= 0 ? state.selected : -1);
+    return;
+  }
   // The keyboard cursor is the player's place on the board: it stays put while
   // the opponent thinks, and only the pointer can take it away.
   const keyCursor = state.usingKeyboard && state.cursor >= 0;

@@ -15,9 +15,11 @@ const REF_ASPECT = 1.6;
 const MAX_FIT_FOV = 62;
 // Leave 6% of the frame as breathing room around the outermost corner.
 const FIT_MARGIN = 0.94;
-// Must stay below main.js TAP_SLOP_PX, so a gesture can never both orbit the
-// camera and select a square.
-const TOUCH_ORBIT_SLOP = 9;
+// Must MATCH main.js TAP_SLOP_PX. The two tests have to partition the same
+// threshold — a tap is accepted at or under it, an orbit engages strictly past
+// it — or a gesture in the gap between them would rotate the board and play a
+// move at the same time.
+const TOUCH_ORBIT_SLOP = 12;
 
 const _fitV = new THREE.Vector3();
 const lerp = (a, b, t) => a + (b - a) * t;

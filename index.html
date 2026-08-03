@@ -23,7 +23,7 @@
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 }
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-html,body{height:100%;overflow:hidden;background:var(--ink);color:var(--bone)}
+html,body{height:100%;overflow:hidden;overscroll-behavior:none;background:var(--ink);color:var(--bone)}
 body{
   font-family:var(--mono);
   font-size:14px;
@@ -43,7 +43,7 @@ button,.ui-btn{cursor:url('assets/cursors/pointer.png') 6 4, pointer}
   touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 #hud{position:fixed;inset:0;pointer-events:none;z-index:10;
   padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
-  display:grid;grid-template-columns:232px 1fr 232px;grid-template-rows:auto 1fr auto;gap:14px}
+  display:grid;grid-template-columns:232px minmax(0,1fr) 232px;grid-template-rows:auto minmax(0,1fr) auto;gap:14px}
 #hud > *{pointer-events:none}
 #hud .live{pointer-events:auto}
 
@@ -327,9 +327,10 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 
 /* Tablet landscape and small desktops: rails narrow, ledger goes. */
 @media (max-width:1080px){
-  #hud{grid-template-columns:176px 1fr 176px;font-size:12px}
+  #hud{grid-template-columns:minmax(0,176px) minmax(0,1fr) minmax(0,176px);font-size:12px}
   #railR{display:none}
   #hints{display:none}
+  #whisper{margin-bottom:14px}
   /* Six buttons are 270px and no longer fit a 176px column; let them
      borrow the banner's width rather than spill across it. */
   #tools{grid-column:2 / -1;flex-wrap:wrap;justify-content:flex-end}
@@ -378,6 +379,17 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
   #hints{display:none}
   #hoverCard{display:none}
   .icon-btn{width:44px;height:44px}
+  /* Touch leaves :hover latched on whatever was last tapped, so the difficulty
+     row ends up showing two options that both look chosen. Nothing may change
+     appearance on hover where there is no pointer to hover with. */
+  .icon-btn:hover,.diff:hover,.opt:hover,.vs-btn:hover,.ghost-btn:hover,
+  .big-btn:hover,.seg button:hover,#vsRooms .r:hover{
+    border-color:inherit;background:inherit;color:inherit;box-shadow:none}
+  .icon-btn:hover img,.icon-btn:hover svg{opacity:.82;filter:saturate(.7)}
+  /* The HUD is not the canvas, so it never got touch-action: a double tap on a
+     panel zoomed the whole page with no gesture to undo it. */
+  #hud,.overlay,.sheet{touch-action:manipulation}
+  #hud,#oppChip{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
   .seg button{padding:11px 14px;font-size:11.5px}
   .vs-btn{padding:14px 16px}
   .ghost-btn{padding:14px}
@@ -423,7 +435,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 <div id="oppChip"><span class="dot"></span><span class="who" id="oppName">—</span><span class="rc" id="oppRoom"></span></div>
 
 <div id="hud">
-  <div id="turnPlate" class="panel live">
+  <div id="turnPlate" class="panel">
     <div class="sidebar-mark"></div>
     <div class="eyebrow">The board answers to</div>
     <div class="who" id="turnWho">THE OATHBOUND</div>
@@ -442,7 +454,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
     <button class="icon-btn" id="btnSettings" title="Rites &amp; settings (Esc)"><img src="assets/asset-catalog/ui-icons/action-controls.png" alt="Settings"></button>
   </div>
 
-  <div id="railL" class="panel ledger live">
+  <div id="railL" class="panel ledger">
     <div class="head">
       <div><div class="eyebrow">Tollveil dead</div><div class="count" id="deadTollveil">0</div></div>
       <div class="toll"><img src="assets/asset-catalog/ui-icons/soul-currency.png" alt=""><span id="soulsO">0</span></div>
@@ -450,7 +462,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
     <div class="graves" id="gravesTollveil"></div>
   </div>
 
-  <div id="railR" class="live">
+  <div id="railR">
     <div class="panel ledger">
       <div class="head">
         <div><div class="eyebrow">Oathbound dead</div><div class="count" id="deadOathbound">0</div></div>
@@ -463,7 +475,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
         <div class="eyebrow">The ledger of tolls</div>
         <div class="eyebrow" id="evalReadout" style="color:var(--ember)">—</div>
       </div>
-      <div id="movesBody"></div>
+      <div id="movesBody" class="live"></div>
     </div>
   </div>
 
