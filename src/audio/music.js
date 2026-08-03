@@ -1,8 +1,17 @@
 import { MUSIC } from '../data/manifest.js';
+import { SFX } from './sfx.js';
 
 /**
  * Adaptive score. Four movements from the Black Bell ledger, cross-faded by
  * game state — never restarted (`build-game-audio-feedback`).
+ *
+ * The fades run through Web Audio, not through HTMLMediaElement.volume.
+ * On iOS that property is read-only: the setter is accepted and ignored, so
+ * every cross-fade this director asked for was silently discarded. A movement
+ * played at full level until its gain reached zero and the element was paused,
+ * which is what "the check music stops dead" was — the fade was never audible
+ * on a phone, only the pause at the end of it. Routing each element through a
+ * GainNode puts the level somewhere the platform will actually honour.
  */
 export class MusicDirector {
   constructor() {
@@ -11,6 +20,7 @@ export class MusicDirector {
     this.volume = 0.45;
     this.muted = false;
     this.unlocked = false;
+    this.routed = false;
     this._fade = [];
 
     for (const [key, def] of Object.entries(MUSIC)) {
@@ -19,7 +29,48 @@ export class MusicDirector {
       el.loop = true;
       el.preload = 'auto';
       el.volume = 0;
-      this.tracks[key] = { el, def, target: 0, gain: 0, playing: false };
+      this.tracks[key] = { el, def, target: 0, gain: 0, playing: false, node: null };
+    }
+  }
+
+  /**
+   * Hand every element to Web Audio. Needs a live context, so it happens on the
+   * first unlock rather than in the constructor, and it happens once —
+   * createMediaElementSource throws on a second call for the same element.
+   */
+  _route() {
+    if (this.routed) return;
+    const ctx = SFX.context;
+    if (!ctx || typeof ctx.createMediaElementSource !== 'function') return;
+    try {
+      for (const t of Object.values(this.tracks)) {
+        const src = ctx.createMediaElementSource(t.el);
+        const g = ctx.createGain();
+        g.gain.value = 0;
+        src.connect(g);
+        g.connect(ctx.destination);
+        t.node = g;
+        t.el.volume = 1;             // the GainNode is the fader now
+      }
+      this.routed = true;
+    } catch {
+      // Routing failed, so the element's own volume is all there is. That is
+      // the desktop path, where it works.
+      this.routed = false;
+    }
+  }
+
+  /** Set a track's level wherever this platform will actually accept it. */
+  _level(t, v) {
+    const x = Math.max(0, Math.min(1, v));
+    if (t.node) {
+      const ctx = SFX.context;
+      const now = ctx ? ctx.currentTime : 0;
+      // A short ramp rather than a step: at 60 fps a stepped fade is a stairway
+      // of zipper noise on a sustained string chord.
+      t.node.gain.setTargetAtTime(x, now, 0.02);
+    } else if (Math.abs(t.el.volume - x) > 0.002) {
+      t.el.volume = x;
     }
   }
 
@@ -33,9 +84,10 @@ export class MusicDirector {
   async unlock({ timeoutMs = 1200 } = {}) {
     if (this.unlocked) return;
     this.unlocked = true;
+    this._route();
     const prime = async (t) => {
       try {
-        t.el.volume = 0;
+        this._level(t, 0);
         await t.el.play();
         t.el.pause();
         t.el.currentTime = 0;
@@ -54,7 +106,7 @@ export class MusicDirector {
 
   setMuted(m) {
     this.muted = m;
-    if (m) for (const t of Object.values(this.tracks)) t.el.volume = 0;
+    if (m) for (const t of Object.values(this.tracks)) this._level(t, 0);
   }
 
   /** Cross-fade to a movement. No-op if already there. */
@@ -97,11 +149,16 @@ export class MusicDirector {
       else if (t.gain > t.target) t.gain = Math.max(t.target, t.gain - rate);
 
       const v = this.muted ? 0 : t.gain * this.volume * t.def.gain * duck;
-      if (Math.abs(t.el.volume - v) > 0.002) t.el.volume = Math.max(0, Math.min(1, v));
+      this._level(t, v);
 
+      // Pause only once the fade has actually run its course AND the ramp has
+      // had time to land. Pausing on the same frame the gain reaches zero cuts
+      // the tail off the fade it just performed.
       if (t.gain <= 0.001 && t.playing && t.target === 0) {
-        t.el.pause();
-        t.playing = false;
+        t.silent = (t.silent || 0) + dt;
+        if (t.silent > 0.25) { t.el.pause(); t.playing = false; t.silent = 0; }
+      } else {
+        t.silent = 0;
       }
     }
   }

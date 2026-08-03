@@ -1090,7 +1090,10 @@ function updateMusic() {
   else if (pieces <= 12 || queens === 0) want = 'endgame';
   else if (g.fullmove <= 8) want = 'opening';
   else want = 'midgame';
-  music.play(want);
+  // A check arrives all at once and leaves slowly. Coming out of peril on the
+  // same 2.6s fade it went in on makes a one-move check sound like a mistake in
+  // the score; letting it recede takes the edge off without losing the moment.
+  music.play(want, { fade: want === 'peril' ? 1.3 : music.state === 'peril' ? 4.0 : 2.6 });
 }
 
 // ── first-game coaching ───────────────────────────────────────────
