@@ -7,6 +7,10 @@ import { renderGuide, renderPanel, PANELS, hasSeenWelcome, markWelcomeSeen } fro
 const $ = (id) => document.getElementById(id);
 
 const PIECE_NAME = { p: 'FOOTMAN', n: 'HOUND', b: 'SEER', r: 'BULWARK', q: 'ARCHON', k: 'CROWN' };
+// The fiction renames every piece, which is atmospheric right up until a
+// player has to work out that a Hound is a knight. Say both, everywhere a
+// creature is named outside the board itself.
+const CHESS_NAME = { p: 'PAWN', n: 'KNIGHT', b: 'BISHOP', r: 'ROOK', q: 'QUEEN', k: 'KING' };
 
 /** Everything that lives in the DOM. The 3D layer never touches the document. */
 export class HUD {
@@ -440,7 +444,10 @@ export class HUD {
         const nm = document.createElement('div');
         nm.className = 'nm';
         nm.textContent = def.title.toUpperCase();
-        btn.append(img, nm);
+        const as = document.createElement('div');
+        as.className = 'as';
+        as.textContent = CHESS_NAME[t];
+        btn.append(img, nm, as);
         btn.addEventListener('pointerenter', () => this.h.sound?.('ui_hover'));
         btn.addEventListener('click', () => {
           this.h.sound?.('ui_click');
@@ -486,7 +493,9 @@ export class HUD {
         cap.className = 'cap';
         const nm = document.createElement('div'); nm.className = 'nm'; nm.textContent = def.title;
         const rl = document.createElement('div'); rl.className = 'rl'; rl.textContent = `${faction.name} · ${def.role}`;
-        cap.append(nm, rl);
+        const mv = document.createElement('div'); mv.className = 'rl mv';
+        mv.textContent = t === 'k' ? 'MOVES AS THE KING' : `MOVES AS THE ${CHESS_NAME[t]}`;
+        cap.append(nm, rl, mv);
         card.append(img, pc, cap);
         grid.appendChild(card);
       }

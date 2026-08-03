@@ -62,7 +62,7 @@ export const ROSTER = {
     [KNIGHT]: { sprite: 'briar_hound',        title: 'Briar Hound',        role: 'Flanker',     height: 1.05, weight: 0.30, arch: 'quadruped' },
     [BISHOP]: { sprite: 'ashstrider',         title: 'Ashstrider',         role: 'Rite-Walker', height: 1.66, weight: 0.32, arch: 'humanoid' },
     [ROOK]:   { sprite: 'mire_bulwark',       title: 'Mire Bulwark',       role: 'Bulwark',     height: 1.52, weight: 1.00, arch: 'humanoid' },
-    [QUEEN]:  { sprite: 'sorcerer',           title: 'The Vesper Sorcerer', role: 'Arcanist',   height: 1.80, weight: 0.38, arch: 'humanoid' },
+    [QUEEN]:  { sprite: 'sorcerer',           title: 'Evensong Sorcerer',  role: 'Arcanist',   height: 1.80, weight: 0.38, arch: 'humanoid' },
     [KING]:   { sprite: 'oathward_knight',    title: 'Oathward Knight',    role: 'Oathkeeper',  height: 1.90, weight: 0.82, arch: 'humanoid' },
   },
   tollveil: {
@@ -85,14 +85,14 @@ export const KILL_RITE = {
   [BISHOP]: { vfx: 'frost-nova',        sfx: 'capture_arcane', spell: 'frost-nova',     shake: 0.45, blood: 0.7 },
   [ROOK]:   { vfx: 'cinder-explosion',  sfx: 'capture_crush',  spell: null,             shake: 0.8,  blood: 1.2 },
   [QUEEN]:  { vfx: 'fireball',          sfx: 'capture_arcane', spell: 'fireball',       shake: 0.7,  blood: 1.1 },
-  [KING]:   { vfx: 'sanctum-swordfire', sfx: 'capture_slash',  spell: 'vesper-arts',    shake: 0.9,  blood: 1.5 },
+  [KING]:   { vfx: 'sanctum-swordfire', sfx: 'capture_slash',  spell: 'evensong-arts',    shake: 0.9,  blood: 1.5 },
 };
 
 /** Ledger icon per piece type — the Black Bell gear ledger doubles as a body count. */
 export const LEDGER_ICON = {
   [PAWN]:   `${A}item-icons/pilgrim-helm.png`,
   [KNIGHT]: `${A}item-icons/gravehook.png`,
-  [BISHOP]: `${A}item-icons/vesperstaff.png`,
+  [BISHOP]: `${A}item-icons/evensong-staff.png`,
   [ROOK]:   `${A}item-icons/graveglass-aegis.png`,
   [QUEEN]:  `${A}item-icons/sunken-astrolabe.png`,
   [KING]:   `${A}item-icons/oathblade.png`,
@@ -172,7 +172,7 @@ export const SPELL_ICON = {
   'fireball':       `${A}spell-icons/fireball.png`,
   'frost-nova':     `${A}spell-icons/frost-nova.png`,
   'magic-missiles': `${A}spell-icons/magic-missiles.png`,
-  'vesper-arts':    `${A}spell-icons/vesper-arts.png`,
+  'evensong-arts':  `${A}spell-icons/evensong-arts.png`,
 };
 
 /**
@@ -210,7 +210,7 @@ export const DEATH_CRY = {
   briar_hound:        ['the thorns go quiet', 'it dies mid-lunge', 'a wet snap, then nothing'],
   ashstrider:         ['ash for ash', 'the rite is broken', 'it walks no further'],
   mire_bulwark:       ['the wall comes down', 'something inside it bursts', 'it kneels and does not rise'],
-  sorcerer:           ['the vesper light goes out', 'the working collapses inward', 'unspoken, unmade'],
+  sorcerer:           ['the evensong goes out', 'the working collapses inward', 'unspoken, unmade'],
   oathward_knight:    ['THE OATH IS BROKEN', 'the shield falls first', 'no one is left to swear'],
   lantern_wretch:     ['the lantern shatters', 'the light drowns', 'it gutters out'],
   rimefen_hound:      ['frost on the tongue', 'the pack loses one', 'it cracks like ice'],

@@ -75,7 +75,7 @@ the contract above. Iterate until it prints `OK`.
 | id | skeleton | piece | who it is |
 |---|---|---|---|
 | `oathward_knight` | HUMANOID | king (Oathbound) | **done — the reference** |
-| `sorcerer` | HUMANOID | queen (Oathbound) | red-robed vesper arcanist, staff, hood |
+| `sorcerer` | HUMANOID | queen (Oathbound) | red-robed evensong arcanist, staff, hood |
 | `ashstrider` | HUMANOID | bishop (Oathbound) | hooded ash-walker, bow/blade, cold accent |
 | `mire_bulwark` | HUMANOID | rook (Oathbound) | squat armoured wall of a thing, tower shield |
 | `briar_hound` | QUADRUPED | knight (Oathbound) | thorn-covered beast, low and fast |

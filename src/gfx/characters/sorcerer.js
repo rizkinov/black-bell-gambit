@@ -5,7 +5,7 @@ import { torso, pauldrons, legs, chains, wobble } from './_parts.js';
 /**
  * SORCERER — the Oathbound queen.
  *
- * Reference: a vesper arcanist under a tall peaked hood, black robes cut with
+ * Reference: an evensong arcanist under a tall peaked hood, black robes cut with
  * deep crimson and bronze diamonds, a staff crowned with a burning shard. Narrow
  * through the shoulders, flared to a wedge at the hem, and utterly still — one
  * arm raised to the staff, the other lower and open around a lit splinter.
