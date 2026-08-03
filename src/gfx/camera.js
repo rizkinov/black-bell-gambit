@@ -22,6 +22,21 @@ const FIT_MARGIN = 0.94;
 const TOUCH_ORBIT_SLOP = 12;
 
 const _fitV = new THREE.Vector3();
+
+/**
+ * How far to tip the camera down for a given viewport shape.
+ *
+ * The authored 0.68 rad is a low, cinematic angle that reads well on a wide
+ * screen. On a portrait phone it wastes the screen: the board is foreshortened
+ * into a band 0.46 of the frame tall, with empty causeway above and below it.
+ * Tipping to ~1.1 rad fills 0.69 instead — half again as much board — because a
+ * squarer projection suits a tall frame. It is a readability trade, not a
+ * distance one; the fit distance barely moves.
+ */
+function pitchForAspect(aspect) {
+  const t = clamp((1.2 - aspect) / (1.2 - 0.6), 0, 1);
+  return 0.68 + (1.10 - 0.68) * t;
+}
 const lerp = (a, b, t) => a + (b - a) * t;
 const shortAngle = (a) => {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -60,6 +75,7 @@ export class CameraRig {
     this.fitFov = camera.fov;
     this.fitDist = this.dist;
     this._aspect = camera.aspect || 1.6;
+    this._userAimed = false;
     // Scratch camera for the fit solve, so the live one is never disturbed.
     this._fitCam = camera.clone();
 
@@ -86,6 +102,7 @@ export class CameraRig {
       const orbit = e.button === 2 || e.button === 1 || e.shiftKey;
       if (!orbit) return;
       this._drag = { x: e.clientX, y: e.clientY };
+      this._userAimed = true;
       d.setPointerCapture?.(e.pointerId);
       e.preventDefault();
     };
@@ -141,6 +158,7 @@ export class CameraRig {
               continue;
             }
             p.dragging = true;       // take over from here, ignoring the slop travelled
+            this._userAimed = true;
             p.x = t.clientX; p.y = t.clientY;
             continue;
           }
@@ -163,6 +181,7 @@ export class CameraRig {
           this.wantDist = clamp(this.wantDist - (cd - pd) * 0.02, this.minDist, this.maxDist);
           const pcx = (prev[0].x + prev[1].x) / 2, pcy = (prev[0].y + prev[1].y) / 2;
           const ccx = (pts[0].clientX + pts[1].clientX) / 2, ccy = (pts[0].clientY + pts[1].clientY) / 2;
+          this._userAimed = true;
           this.wantYaw -= (ccx - pcx) * 0.006;
           this.wantPitch = clamp(this.wantPitch - (ccy - pcy) * 0.005, this.minPitch, this.maxPitch);
         }
@@ -280,6 +299,12 @@ export class CameraRig {
       this.camera.updateProjectionMatrix();
     }
 
+    // A portrait frame wants a squarer view of the board, but the moment the
+    // player has aimed the camera themselves that is their business, not ours.
+    if (!this._userAimed && !this.topDown) {
+      this.wantPitch = clamp(pitchForAspect(aspect), this.minPitch, this.maxPitch);
+      if (instant) this.pitch = this.wantPitch;
+    }
     this.fitDist = this._solveFit(aspect, wide, this.wantPitch, this.wantYaw);
 
     // Only ever pull back to fit. Deliberate zooming in stays the player's call.
