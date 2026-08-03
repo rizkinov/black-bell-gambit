@@ -83,16 +83,16 @@ button,.ui-btn{cursor:url('assets/cursors/pointer.png') 6 4, pointer}
   width:40px;height:40px;display:grid;place-items:center;background:rgba(13,15,18,.85);
   border:1px solid var(--edge);border-radius:2px;transition:border-color .15s,background .15s,transform .1s;
 }
-.icon-btn:hover{border-color:var(--edge-hot);background:rgba(28,20,14,.9)}
+@media (hover:hover){.icon-btn:hover{border-color:var(--edge-hot);background:rgba(28,20,14,.9)}}
 .icon-btn:active{transform:translateY(1px)}
 .icon-btn img{width:23px;height:23px;opacity:.82;filter:saturate(.7)}
-.icon-btn:hover img{opacity:1;filter:none}
+@media (hover:hover){.icon-btn:hover img{opacity:1;filter:none}}
 .icon-btn.off img{opacity:.28;filter:grayscale(1)}
 .icon-btn.on{border-color:var(--ember);background:rgba(45,24,12,.85)}
 .icon-btn.on img{opacity:1;filter:none}
 .icon-btn svg{width:23px;height:23px;fill:none;stroke:var(--bone);stroke-width:1.7;
   stroke-linecap:round;stroke-linejoin:round;opacity:.82}
-.icon-btn:hover svg{opacity:1}
+@media (hover:hover){.icon-btn:hover svg{opacity:1}}
 /* one glyph shows the way out of fullscreen, the other the way in */
 .icon-btn .fs-out{display:none}
 .icon-btn.on svg{stroke:var(--ember);opacity:1}
@@ -170,7 +170,7 @@ body.veiled #hud{visibility:hidden}
 .choices{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:16px 0}
 .choice{padding:14px 12px;border:1px solid var(--edge);border-radius:2px;background:rgba(0,0,0,.4);
   text-align:left;transition:all .18s;position:relative;overflow:hidden}
-.choice:hover{border-color:var(--edge-hot);background:rgba(28,18,12,.6)}
+@media (hover:hover){.choice:hover{border-color:var(--edge-hot);background:rgba(28,18,12,.6)}}
 .choice.sel{border-color:var(--ember);background:linear-gradient(180deg,rgba(45,24,12,.7),rgba(12,8,6,.7));
   box-shadow:inset 0 0 30px -8px rgba(224,102,42,.4)}
 .choice.sel::before{content:'';position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--ember)}
@@ -185,7 +185,7 @@ body.veiled #hud{visibility:hidden}
   text-align:center;transition:all .16s}
 .diff img{width:26px;height:26px;opacity:.55}
 .diff .lb{font-size:10px;letter-spacing:.08em;color:var(--bone-dim);margin-top:5px}
-.diff:hover{border-color:var(--edge-hot)}
+@media (hover:hover){.diff:hover{border-color:var(--edge-hot)}}
 .diff.sel{border-color:var(--ember);background:rgba(45,24,12,.6)}
 .diff.sel img{opacity:1}
 .diff.sel .lb{color:var(--ember)}
@@ -194,12 +194,12 @@ body.veiled #hud{visibility:hidden}
   background:linear-gradient(180deg,rgba(90,38,14,.55),rgba(30,12,6,.75));
   font-family:var(--display);font-size:16px;letter-spacing:.3em;color:#ffd9b8;
   transition:all .2s;text-transform:uppercase;position:relative;overflow:hidden}
-.big-btn:hover{background:linear-gradient(180deg,rgba(140,58,20,.75),rgba(50,20,8,.85));
-  color:#fff2e2;box-shadow:0 0 40px -8px rgba(224,102,42,.6),inset 0 0 30px -12px rgba(255,180,120,.6)}
+@media (hover:hover){.big-btn:hover{background:linear-gradient(180deg,rgba(140,58,20,.75),rgba(50,20,8,.85));
+  color:#fff2e2;box-shadow:0 0 40px -8px rgba(224,102,42,.6),inset 0 0 30px -12px rgba(255,180,120,.6)}}
 .big-btn:active{transform:translateY(1px)}
 .ghost-btn{margin-top:10px;width:100%;padding:12px;border:1px solid var(--edge);border-radius:2px;
   background:transparent;font-family:var(--mono);font-size:12px;letter-spacing:.18em;color:var(--bone-dim);transition:all .18s}
-.ghost-btn:hover{border-color:var(--edge-hot);color:var(--bone)}
+@media (hover:hover){.ghost-btn:hover{border-color:var(--edge-hot);color:var(--bone)}}
 
 /* On a short screen the sheet scrolls, and a primary action that scrolls out
    of sight reads as a dead end. Pin it to the sheet's bottom edge and let the
@@ -227,7 +227,7 @@ body.veiled #hud{visibility:hidden}
 .vs-btn{padding:13px 16px;border:1px solid var(--edge);border-radius:2px;
   background:rgba(0,0,0,.4);color:var(--bone);font-family:var(--display);
   font-size:13px;letter-spacing:.18em;transition:all .18s;white-space:nowrap}
-.vs-btn:hover{border-color:var(--ember);background:rgba(45,24,12,.6);color:#ffd9b8}
+@media (hover:hover){.vs-btn:hover{border-color:var(--ember);background:rgba(45,24,12,.6);color:#ffd9b8}}
 .vs-btn[disabled]{opacity:.4;pointer-events:none}
 #vsStatus{margin-top:12px;font-size:11.5px;line-height:1.7;color:var(--bone-dim);min-height:20px}
 #vsStatus b{color:var(--ember);font-family:var(--display);letter-spacing:.2em;font-size:14px}
@@ -249,7 +249,7 @@ body.veiled #hud{visibility:hidden}
 #vsRooms .r{display:flex;justify-content:space-between;align-items:center;gap:8px;
   padding:9px 11px;border:1px solid var(--edge);border-radius:2px;margin-bottom:5px;
   font-size:11.5px;transition:all .15s}
-#vsRooms .r:hover{border-color:var(--edge-hot);background:rgba(28,18,12,.5)}
+@media (hover:hover){#vsRooms .r:hover{border-color:var(--edge-hot);background:rgba(28,18,12,.5)}}
 #vsRooms .r .id{font-family:var(--display);letter-spacing:.2em;color:var(--ember);font-size:13px}
 
 /* opponent chip, in game */
@@ -274,7 +274,7 @@ body.veiled #hud{visibility:hidden}
 #linkNote button{display:none;padding:6px 11px;border:1px solid var(--ember);border-radius:2px;
   background:rgba(45,24,12,.7);color:#ffd9b8;font-family:var(--display);font-size:10.5px;
   letter-spacing:.16em;white-space:nowrap;font-style:normal}
-#linkNote button:hover{background:rgba(70,36,16,.85)}
+@media (hover:hover){#linkNote button:hover{background:rgba(70,36,16,.85)}}
 #linkNote.can button{display:block}
 
 /* promotion */
@@ -283,8 +283,8 @@ body.veiled #hud{visibility:hidden}
 .promo-opt{padding:12px 6px;border:1px solid var(--edge);border-radius:2px;background:rgba(0,0,0,.45);transition:all .16s}
 .promo-opt img{width:56px;height:56px;object-fit:contain;filter:drop-shadow(0 4px 12px rgba(0,0,0,.9))}
 .promo-opt .nm{font-size:11px;letter-spacing:.13em;color:var(--bone-dim);margin-top:8px}
-.promo-opt:hover{border-color:var(--ember);background:rgba(45,24,12,.6);transform:translateY(-2px)}
-.promo-opt:hover .nm{color:var(--ember)}
+@media (hover:hover){.promo-opt:hover{border-color:var(--ember);background:rgba(45,24,12,.6);transform:translateY(-2px)}
+.promo-opt:hover .nm{color:var(--ember)}}
 
 /* game over */
 #over .sheet{text-align:center;width:min(560px,92vw)}
@@ -447,12 +447,15 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
   #hoverCard{display:none}
   .icon-btn{width:44px;height:44px}
   /* Touch leaves :hover latched on whatever was last tapped, so the difficulty
-     row ends up showing two options that both look chosen. Nothing may change
-     appearance on hover where there is no pointer to hover with. */
-  .icon-btn:hover,.diff:hover,.opt:hover,.vs-btn:hover,.ghost-btn:hover,
-  .big-btn:hover,.seg button:hover,#vsRooms .r:hover{
-    border-color:inherit;background:inherit;color:inherit;box-shadow:none}
-  .icon-btn:hover img,.icon-btn:hover svg{opacity:.82;filter:saturate(.7)}
+     row ended up showing two options that both looked chosen. That is now dealt
+     with at the source — every hover rule lives in @media (hover:hover), so on
+     a touch screen there is no hover styling to latch.
+
+     It used to be undone here instead, by overriding the hovered element's
+     colours with `inherit`. Those overrides landed on the SELECTED option too:
+     tap FULL, and the badge of being chosen was cancelled by the tap that chose
+     it. The one thing a settings row has to show is the one thing it stopped
+     showing. */
   /* The HUD is not the canvas, so it never got touch-action: a double tap on a
      panel zoomed the whole page with no gesture to undo it. */
   #hud,.overlay,.sheet{touch-action:manipulation}
