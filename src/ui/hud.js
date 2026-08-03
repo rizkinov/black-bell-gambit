@@ -451,17 +451,28 @@ export class HUD {
     if (lines) this.whisper(lines[Math.floor(Math.random() * lines.length)]);
   }
 
-  /** A wet smear across the glass, positioned where it happened on screen. */
+  /**
+   * A wet smear across the glass, positioned where it happened on screen.
+   *
+   * The element is taken out of the page between smears rather than left at
+   * opacity 0. It is full-screen and blended, so while it exists the compositor
+   * has to work over every pixel of the window — which on a phone it was doing
+   * for the whole game, to show nothing.
+   */
   splat(ndcX = 0, ndcY = 0, amount = 1) {
     const el = this.el.splat;
     el.style.setProperty('--sx', `${(ndcX * 0.5 + 0.5) * 100}%`);
     el.style.setProperty('--sy', `${(-ndcY * 0.5 + 0.5) * 100}%`);
+    clearTimeout(this._splatT);
+    el.classList.add('on');
+    void el.offsetHeight;                 // the class change has to land first
     el.style.transition = 'opacity .05s';
     el.style.opacity = String(Math.min(0.85, 0.4 * amount));
     requestAnimationFrame(() => {
       el.style.transition = 'opacity .9s ease-out';
       el.style.opacity = '0';
     });
+    this._splatT = setTimeout(() => el.classList.remove('on'), 1050);
   }
 
   // ── ledgers ─────────────────────────────────────────────────────

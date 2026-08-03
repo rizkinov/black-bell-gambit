@@ -364,9 +364,16 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 /* vignette + grain that also sits over the DOM chrome */
 #filmic{position:fixed;inset:0;z-index:30;pointer-events:none;
   background:radial-gradient(ellipse at 50% 45%,transparent 42%,rgba(0,0,0,.55) 100%)}
-#gore-splat{position:fixed;inset:0;z-index:31;pointer-events:none;opacity:0;
-  background:radial-gradient(ellipse at var(--sx,50%) var(--sy,50%),rgba(150,10,20,.55),transparent 55%);
-  mix-blend-mode:multiply;transition:opacity .55s ease-out}
+/* A full-screen blended box over a canvas that repaints every frame is work
+   the compositor cannot cache: it has to read the backdrop and blend it, for
+   the whole window, on every frame the box exists. Left in the page at opacity
+   0, that was the standing cost of a smear nobody could see. It is display:none
+   until there is blood, and it blends normally — over stone this dark, multiply
+   and a plain wash land in the same place. */
+#gore-splat{display:none;position:fixed;inset:0;z-index:31;pointer-events:none;opacity:0;
+  background:radial-gradient(ellipse at var(--sx,50%) var(--sy,50%),rgba(52,3,9,.66),transparent 55%);
+  transition:opacity .55s ease-out}
+#gore-splat.on{display:block}
 
 /* The HUD's bottom row holds the controls in portrait. A fixed inset:0 box is
    measured against the LARGE viewport, so on a phone that row sits behind the

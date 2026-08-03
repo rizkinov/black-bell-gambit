@@ -405,11 +405,12 @@ export class VFX {
     const d = Math.min(dt, 0.05);
 
     // particles
-    let live = 0;
+    let live = 0, hi = 0;
     for (let i = 0; i < this.pN; i++) {
       const L = this.pLife[i];
       if (L <= 0) continue;
       live++;
+      hi = i + 1;
       const i3 = i * 3;
       const kind = this.pKind[i];
       if (this.pStick[i] === 2) {
@@ -449,12 +450,24 @@ export class VFX {
     if (live > 0 || this._hadParticles) this._flushParticles();
     this._hadParticles = live > 0;
 
+    // An empty pool is not a cheap pool: the draw range was the whole buffer,
+    // so both point passes rasterised 1400 dead vertices every frame of the
+    // game, blood or no blood. Draw as far as the last live one and no further,
+    // and when the last drop dries, stop drawing at all.
+    this.pGeo.setDrawRange(0, hi);
+    this.points.visible = this.pointsAdd.visible = live > 0;
+    // Nothing is alive, so the ring buffer may as well start from the front —
+    // it keeps the next burst's draw range tight instead of inheriting the
+    // cursor's wandering.
+    if (live === 0) this.pCursor = 0;
+
     // chunks
     const c = this.chunks;
-    let chunkLive = false;
+    let chunkLive = false, chunkHi = 0;
     for (let i = 0; i < MAX_CHUNKS; i++) {
       if (c.life[i] <= 0) continue;
       chunkLive = true;
+      chunkHi = i + 1;
       const i3 = i * 3;
       c.vel[i3 + 1] += GRAVITY * d;
       c.pos[i3] += c.vel[i3] * d;
@@ -493,6 +506,13 @@ export class VFX {
     }
     if (chunkLive || this._hadChunks) c.mesh.instanceMatrix.needsUpdate = true;
     this._hadChunks = chunkLive;
+    // Same again: ninety-six parked chunks were being drawn — and on high, cast
+    // into the shadow map — for every frame of a game that had never spilled
+    // anything. Parked instances are scaled to nothing, so they cost no pixels,
+    // but they still cost their vertices and a draw call twice over.
+    c.mesh.count = chunkHi;
+    c.mesh.visible = chunkLive;
+    if (!chunkLive) c.cursor = 0;
 
     // plates
     for (const p of this.platePool) {

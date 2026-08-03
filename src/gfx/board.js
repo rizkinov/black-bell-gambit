@@ -18,6 +18,9 @@ export const LAYER = {
 const _v = new THREE.Vector3();
 const _c = new THREE.Color();
 
+/** Seconds between uploads of the stain canvas. See `_syncBlood`. */
+const BLOOD_UPLOAD_PERIOD = 0.1;
+
 /** Engine square index (0 = a1, 63 = h8) -> world position of the tile centre. */
 export function tileToWorld(i, out = new THREE.Vector3()) {
   return out.set(((i & 7) - 3.5) * TILE, 0, (3.5 - (i >> 3)) * TILE);
@@ -316,7 +319,7 @@ export class Arena {
     mesh.renderOrder = 2;
     this.group.add(mesh);
 
-    this.blood = { canvas: cv, ctx, tex, mesh, size, count: 0, sinceDry: 0 };
+    this.blood = { canvas: cv, ctx, tex, mesh, size, count: 0, sinceDry: 0, dirty: false, sinceUpload: 9 };
     this._track(g, m, tex);
   }
 
@@ -424,7 +427,7 @@ export class Arena {
     ctx.fill();
 
     ctx.restore();
-    tex.needsUpdate = true;
+    this.blood.dirty = true;
     this.blood.count++;
 
     // Blood dries. Without this the causeway saturates to a flat red carpet
@@ -445,6 +448,27 @@ export class Arena {
     tex.needsUpdate = true;
     this.blood.count = 0;
     this.blood.sinceDry = 0;
+    this.blood.dirty = false;
+    this.blood.sinceUpload = 0;
+  }
+
+  /**
+   * Hand the stain canvas to the GPU, but not more than ten times a second.
+   *
+   * The canvas is a megabyte of texture and every upload regenerates its whole
+   * mip chain. One spray marks the stones on thirty consecutive frames, and
+   * paying for thirty uploads to show what is really one accumulating pool is
+   * the part a phone feels. Blood only ever adds to itself and never animates,
+   * so a stain that lands a frame or two late is a stain nobody can tell from
+   * one that landed on time.
+   */
+  _syncBlood(dt) {
+    const b = this.blood;
+    b.sinceUpload += dt;
+    if (!b.dirty || b.sinceUpload < BLOOD_UPLOAD_PERIOD) return;
+    b.tex.needsUpdate = true;
+    b.dirty = false;
+    b.sinceUpload = 0;
   }
 
   // ── board rim ───────────────────────────────────────────────────
@@ -880,6 +904,8 @@ export class Arena {
         L.spr.position.x = Math.sin(ph * 0.73) * 0.012 * (i + 1);
       }
     }
+
+    this._syncBlood(dt);
 
     this._goreLevel = Math.max(0, this._goreLevel - dt * 2.1);
     this.goreLight.intensity = this._goreLevel * 5.5;
