@@ -8,6 +8,7 @@ import { PieceFactory, TIMING } from './gfx/pieces.js';
 import { VFX } from './gfx/vfx.js';
 import { CameraRig } from './gfx/camera.js';
 import { HUD } from './ui/hud.js';
+import { Versus } from './net/versus.js';
 import {
   FACTIONS, ROSTER, SPRITE_META, TEXTURE, VFX_SHEET, KILL_RITE,
   PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, pieceDef,
@@ -96,6 +97,8 @@ const state = {
   autopilot: false,
   cursor: -1,
   usingKeyboard: false,
+  /** Versus session, or null when playing the choir. */
+  vs: null,
 };
 
 let renderer, scene, camera, rig, arena, factory, vfx, post, hud, music;
@@ -154,6 +157,9 @@ async function init() {
     toggleMute: toggleMute,
     setting: onSetting,
     sound: (n) => SFX.ready && SFX.play(n),
+    host: onHost,
+    joinRoom: onJoinRoom,
+    refreshRooms: onRefreshRooms,
   });
 
   hud.progress(0.02, 'raising the renderer');
@@ -198,6 +204,10 @@ async function init() {
   bindInput();
   window.addEventListener('resize', onResize);
   document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('pagehide', () => {
+    // Leaving mid-game concedes; otherwise the opponent waits on a ghost.
+    if (state.vs && state.started && !state.over) state.vs.leave();
+  });
 
   installReviewApi();
 
@@ -495,12 +505,22 @@ function toggleMute() {
 }
 
 // ── game flow ─────────────────────────────────────────────────────
+/** Nothing about audio may prevent a game from starting. */
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    Promise.resolve(promise).catch((err) => {
+      console.warn(`[bbg] ${label} failed: ${err?.message ?? err}`);
+    }),
+    new Promise((r) => setTimeout(() => r('timeout'), ms)),
+  ]);
+}
+
 async function onStart(side, level) {
   state.playerSide = side;
   state.level = level;
-  await SFX.init();
+  await withTimeout(SFX.init(), 1500, 'audio init');
   SFX.setMasterVolume(settings.volume);
-  await music.unlock();
+  await withTimeout(music.unlock(), 1500, 'score unlock');
   startGame();
 }
 
@@ -538,17 +558,162 @@ function startGame() {
   if (state.game.turn !== state.playerSide) queueAI();
 }
 
-function onRestart() { startGame(); }
+// ── versus ────────────────────────────────────────────────────────
+
+async function onRefreshRooms() {
+  if (!(await Versus.available())) {
+    hud.vsStatus('Versus is not configured on this deployment yet.');
+    return;
+  }
+  try { hud.setRoomList(await new Versus().lobby()); } catch { /* no lobby is fine */ }
+}
+
+function bindVersus(net) {
+  state.vs = net;
+
+  net.addEventListener('state', (e) => {
+    const st = e.detail;
+    const opp = st.players.find((_, i) => i !== st.you);
+    hud.setOpponent({
+      name: opp ? opp.name : null, room: st.id,
+      alive: net.oppAlive, connected: net.connected,
+    });
+
+    if (st.phase === 'waiting') {
+      hud.showRoomCode(st.id);
+      hud.vsStatus(`Waiting for someone to answer. Your side: <b>${FACTIONS[st.yourSide].name}</b>`);
+      return;
+    }
+    if (st.phase === 'playing' && (!state.started || state.over)) {
+      hud.showRoomCode(null);
+      hud.close('title');
+      startVersusGame(st);
+    }
+    if (st.phase === 'over' && !state.over) {
+      state.over = true;
+      const won = st.winnerSeat === st.you;
+      finish({
+        verdict: st.winnerSeat === null ? 'THE DUEL ENDS'
+          : won ? 'THE BELL IS YOURS' : 'THE OATH IS BROKEN',
+        reason: (st.endReason || 'ended').toUpperCase().replace(/-/g, ' '),
+        won: st.winnerSeat === null ? null : won,
+        epitaph: st.endReason === 'abandoned'
+          ? 'They walked off the causeway. The silence is yours by default, which is the least satisfying way to hold it.'
+          : 'Two living hands settled it. That is rarer here than you would think.',
+      });
+    }
+  });
+
+  net.addEventListener('peer', (e) => {
+    const st = net.state;
+    const opp = st && st.players.find((_, i) => i !== st.you);
+    hud.setOpponent({
+      name: opp ? opp.name : null, room: net.roomId,
+      alive: e.detail.alive, connected: e.detail.connected,
+    });
+    if (!e.detail.alive && state.started && !state.over) {
+      hud.whisper('the other causeway has gone quiet', 3);
+    }
+  });
+
+  // A move from the other side. The transport already guaranteed it is the
+  // next ply and that it came from the seat that owns it.
+  net.addEventListener('move', async (e) => {
+    const { uci, ply } = e.detail;
+    if (!state.started || state.over) return;
+    if (ply !== state.sanList.length) return;          // already applied
+    const move = Chess.moveFromUci(state.game, uci);
+    if (!move) {
+      hud.whisper('the other side sent something impossible', 3);
+      return;
+    }
+    await takeTurn(move, { remote: true });
+  });
+
+  net.addEventListener('error', (e) => {
+    if (e.detail.code === 'room-gone') {
+      hud.whisper('the causeway closed', 3);
+    } else if (e.detail.code === 'out-of-sync') {
+      hud.whisper('the boards disagreed — reload to resync', 4);
+    }
+  });
+}
+
+async function onHost(playerName) {
+  hud.vsStatus('Opening a causeway…');
+  const net = new Versus();
+  try {
+    const st = await net.create(playerName);
+    bindVersus(net);
+    hud.showRoomCode(st.id);
+    hud.vsStatus(`Waiting for someone to answer. Your side: <b>${FACTIONS[st.yourSide].name}</b>`);
+    SFX.play('check_toll', { volume: 0.6 });
+  } catch (err) {
+    hud.vsStatus(err.message === 'versus-unconfigured'
+      ? 'Versus is not configured on this deployment yet.'
+      : `Could not open a causeway (${err.message}).`);
+  }
+}
+
+async function onJoinRoom(code, playerName) {
+  if (!/^[A-Z2-9]{4}$/.test(code || '')) { hud.vsStatus('That is not a four-character code.'); return; }
+  hud.vsStatus(`Answering ${code}…`);
+  const net = new Versus();
+  try {
+    const st = await net.join(code, playerName);
+    bindVersus(net);
+    hud.showRoomCode(null);
+    hud.close('title');
+    startVersusGame(st);
+  } catch (err) {
+    const msg = { 'no-room': 'No causeway with that code.',
+      'room-full': 'That causeway already has two.',
+      'bad-pass': 'Wrong password.' }[err.message] || `Could not join (${err.message}).`;
+    hud.vsStatus(msg);
+  }
+}
+
+async function startVersusGame(st) {
+  state.playerSide = st.yourSide;
+  state.level = 0;
+  await withTimeout(SFX.init(), 1500, 'audio init');
+  SFX.setMasterVolume(settings.volume);
+  await withTimeout(music.unlock(), 1500, 'score unlock');
+  startGame();
+  const opp = st.players.find((_, i) => i !== st.you);
+  hud.whisper(opp ? `${opp.name} stands opposite` : 'the other side is here', 3);
+}
+
+function onRestart() {
+  // In versus a restart is a rematch both sides must agree to.
+  if (state.vs) { state.vs.requestRematch(); hud.whisper('rematch offered', 2.5); return; }
+  startGame();
+}
 
 function onToTitle() {
   state.started = false;
   state.over = true;
   music.stop();
   arena.clearTileStates(false);
+  if (state.vs) {
+    state.vs.leave();
+    state.vs = null;
+    hud.setOpponent(null);
+    hud.showRoomCode(null);
+    hud.vsStatus('');
+  }
 }
 
 function onResign() {
   if (!state.started || state.over) return;
+  if (state.vs) {
+    finish({
+      verdict: 'THE OATH IS ABANDONED', reason: 'RESIGNED', won: false,
+      epitaph: 'You set the bell down while someone was still holding the other end.',
+    });
+    SFX.play('defeat_wail');
+    return;
+  }
   finish({
     verdict: 'THE OATH IS ABANDONED',
     reason: 'RESIGNED',
@@ -696,11 +861,25 @@ function lastMoveWeight(sq) {
 }
 
 // ── turns ─────────────────────────────────────────────────────────
-async function takeTurn(move) {
+async function takeTurn(move, { remote = false } = {}) {
   if (state.busy || state.over) return;
   state.busy = true;
   hud.clearBanner();
   state.hintMove = null;
+
+  // Announce before playing: the move list is the authority, and if the write
+  // is rejected we must not have already moved the piece locally.
+  if (state.vs && !remote) {
+    const ply = state.sanList.length;
+    const ok = await state.vs.sendMove(move.uci, ply);
+    if (!ok) {
+      state.busy = false;
+      SFX.play('illegal_move');
+      hud.whisper('that move did not reach the other side', 3);
+      return;
+    }
+  }
+
   try {
     await playMove(move);
   } finally {
@@ -709,8 +888,8 @@ async function takeTurn(move) {
   if (state.over) return;
   refreshLegal();
   updateMusic();
-  hud.setTurn(state.game.turn, state.game.turn !== state.playerSide);
-  if (state.game.turn !== state.playerSide) queueAI();
+  hud.setTurn(state.game.turn, !state.vs && state.game.turn !== state.playerSide);
+  if (!state.vs && state.game.turn !== state.playerSide) queueAI();
 }
 
 /**
@@ -1021,6 +1200,13 @@ async function presentEnding(status, move) {
 function finish({ verdict, reason, won, epitaph }) {
   state.over = true;
   deselect();
+  // Both clients report; the server keeps whichever lands first, so the record
+  // survives either side closing the tab.
+  if (state.vs && state.vs.state && state.vs.state.phase === 'playing') {
+    const seat = state.vs.seat;
+    const winnerSeat = won === null ? null : (won ? seat : 1 - seat);
+    state.vs.reportResult(winnerSeat, (reason || 'ended').toLowerCase().slice(0, 32));
+  }
   hud.gameOver({
     verdict, reason, epitaph, won,
     kills: state.kills, losses: state.losses,
@@ -1107,6 +1293,7 @@ async function queueAI() {
 
 // ── undo / hint ───────────────────────────────────────────────────
 function onUndo() {
+  if (state.vs) { SFX.play('ui_deny'); hud.whisper('the causeway does not take moves back in versus', 2.4); return; }
   if (!state.started || state.busy || state.over) return;
   if (state.undoStack.length < 2) { SFX.play('ui_deny'); return; }
   for (let i = 0; i < 2; i++) {
@@ -1126,6 +1313,7 @@ function onUndo() {
 }
 
 async function onHint() {
+  if (state.vs) { SFX.play('ui_deny'); hud.whisper('read your own omens', 2.2); return; }
   if (!state.started || state.busy || state.over) return;
   if (state.game.turn !== state.playerSide) return;
   hud.whisper('reading the omens…', 1.2);

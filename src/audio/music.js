@@ -23,19 +23,29 @@ export class MusicDirector {
     }
   }
 
-  /** Must be called from a user gesture. Safe to call repeatedly. */
-  async unlock() {
+  /**
+   * Must be called from a user gesture. Safe to call repeatedly.
+   *
+   * play() does not always settle — a browser that has deferred autoplay can
+   * leave the promise pending indefinitely. Nothing may block starting a game
+   * on the score, so every prime races a timeout.
+   */
+  async unlock({ timeoutMs = 1200 } = {}) {
     if (this.unlocked) return;
     this.unlocked = true;
-    // Prime every element so later transitions are instant and gapless.
-    await Promise.all(Object.values(this.tracks).map(async (t) => {
+    const prime = async (t) => {
       try {
         t.el.volume = 0;
         await t.el.play();
         t.el.pause();
         t.el.currentTime = 0;
       } catch { /* autoplay still blocked; the next gesture will retry */ }
-    }));
+    };
+    const deadline = new Promise((r) => setTimeout(r, timeoutMs));
+    await Promise.race([
+      Promise.all(Object.values(this.tracks).map(prime)),
+      deadline,
+    ]);
   }
 
   setVolume(v) {

@@ -1,0 +1,318 @@
+/**
+ * Versus transport.
+ *
+ * Two paths carry the same moves:
+ *   1. a WebRTC DataChannel — instant, used whenever it connects;
+ *   2. the Redis move list behind /api/versus — the authority.
+ *
+ * Every move is written to the list before it is announced, and the list is
+ * polled continuously. So the DataChannel is a latency optimisation, not a
+ * dependency: on a network where P2P never forms (carrier-grade NAT with no
+ * TURN) the game still plays, just with a beat of delay. A reload replays the
+ * list and the position is restored exactly.
+ *
+ * Emits: 'state', 'move', 'peer', 'chat', 'error'.
+ */
+
+const API = '/api/versus';
+const POLL_FAST = 900;      // ms — while it is the opponent's turn
+const POLL_SLOW = 2600;     // ms — while it is ours
+const HEARTBEAT = 10000;
+const SIGNAL_POLL = 700;
+
+export class Versus extends EventTarget {
+  constructor() {
+    super();
+    this.roomId = null;
+    this.token = null;
+    this.seat = -1;
+    this.state = null;
+    this.connected = false;      // DataChannel open
+    this.oppAlive = true;
+    this.movesSeen = 0;          // plies already applied locally
+
+    this._pc = null;
+    this._dc = null;
+    this._sigCursor = 0;
+    this._timers = [];
+    this._polite = false;
+    this._closed = false;
+    this._lastErr = null;
+  }
+
+  emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
+
+  async _post(action, body = {}) {
+    const r = await fetch(API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, roomId: this.roomId, token: this.token, ...body }),
+    });
+    let data = null;
+    try { data = await r.json(); } catch { /* non-JSON error page */ }
+    if (!r.ok) {
+      const err = new Error((data && data.error) || `http-${r.status}`);
+      err.status = r.status;
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  /** Is versus available at all on this deployment? */
+  static async available() {
+    try {
+      const r = await fetch(API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'ice' }),
+      });
+      return r.ok;
+    } catch { return false; }
+  }
+
+  // ── room lifecycle ──────────────────────────────────────────────
+  async create(playerName, pass) {
+    const d = await this._post('create', { playerName, pass: pass || undefined });
+    this._enter(d, 0);
+    return d.state;
+  }
+
+  async join(roomId, playerName, pass) {
+    this.roomId = (roomId || '').toUpperCase();
+    const d = await this._post('join', { roomId: this.roomId, playerName, pass: pass || undefined });
+    this._enter(d, 1);
+    return d.state;
+  }
+
+  async lobby() {
+    const r = await fetch(API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'lobby' }),
+    });
+    if (!r.ok) return [];
+    return (await r.json()).rooms || [];
+  }
+
+  _enter(d, seat) {
+    this.roomId = d.roomId;
+    this.token = d.token;
+    this.seat = seat;
+    this.state = d.state;
+    // The impolite peer makes the offer; the polite one always answers. That is
+    // what stops both sides offering at once (glare).
+    this._polite = seat === 1;
+    this._closed = false;
+    this.emit('state', d.state);
+    this._startLoops();
+    this._openPeer().catch(() => { /* the move list carries the game regardless */ });
+  }
+
+  _startLoops() {
+    this._stopLoops();
+    const beat = async () => {
+      if (this._closed) return;
+      try { await this._post('heartbeat'); } catch { /* transient */ }
+    };
+    beat();
+    this._timers.push(setInterval(beat, HEARTBEAT));
+    this._timers.push(setInterval(() => this._pollState(), 3000));
+    this._timers.push(setInterval(() => this._pollSignals(), SIGNAL_POLL));
+    this._scheduleMovePoll();
+  }
+
+  _stopLoops() {
+    for (const t of this._timers) clearInterval(t);
+    for (const t of this._timers) clearTimeout(t);
+    this._timers.length = 0;
+  }
+
+  /** Poll faster while waiting on the opponent than while it is our move. */
+  _scheduleMovePoll() {
+    if (this._closed) return;
+    const ourTurn = this.movesSeen % 2 === this.seat;
+    const delay = this.connected ? POLL_SLOW * 2 : (ourTurn ? POLL_SLOW : POLL_FAST);
+    const t = setTimeout(async () => {
+      await this._pollMoves();
+      this._scheduleMovePoll();
+    }, delay);
+    this._timers.push(t);
+  }
+
+  async _pollState() {
+    if (this._closed) return;
+    try {
+      const d = await this._post('state');
+      const prevPhase = this.state && this.state.phase;
+      const prevRound = this.state && this.state.round;
+      this.state = d.state;
+      if (d.oppAlive !== this.oppAlive) {
+        this.oppAlive = d.oppAlive;
+        this.emit('peer', { alive: d.oppAlive, connected: this.connected });
+      }
+      if (d.state.phase !== prevPhase || d.state.round !== prevRound) {
+        this.emit('state', d.state);
+        // A new round resets the list; forget what we had applied.
+        if (d.state.round !== prevRound) this.movesSeen = 0;
+      }
+    } catch (err) {
+      if (err.status === 404) this.emit('error', { code: 'room-gone' });
+    }
+  }
+
+  async _pollMoves() {
+    if (this._closed || !this.roomId) return;
+    try {
+      const d = await this._post('moves', { from: this.movesSeen });
+      for (const uci of d.moves || []) {
+        this.movesSeen++;
+        this.emit('move', { uci, ply: this.movesSeen - 1, viaChannel: false });
+      }
+    } catch { /* transient */ }
+  }
+
+  // ── sending ─────────────────────────────────────────────────────
+  /**
+   * Announce a move. Writes to the authority FIRST so the game cannot diverge,
+   * then nudges the peer over the channel for immediacy.
+   */
+  async sendMove(uci, ply) {
+    try {
+      await this._post('move', { uci, ply });
+    } catch (err) {
+      if (err.status === 409 && err.data && err.data.error === 'out-of-sync') {
+        this.emit('error', { code: 'out-of-sync', moves: err.data.moves || [] });
+        return false;
+      }
+      this.emit('error', { code: 'send-failed', detail: err.message });
+      return false;
+    }
+    this.movesSeen = Math.max(this.movesSeen, ply + 1);
+    this._send({ t: 'move', uci, ply });
+    return true;
+  }
+
+  async reportResult(winnerSeat, reason) {
+    try {
+      const d = await this._post('result', { winnerSeat, reason });
+      this.state = d.state;
+      this.emit('state', d.state);
+    } catch { /* the opponent's report will stand in */ }
+  }
+
+  async requestRematch() {
+    try {
+      const d = await this._post('rematch');
+      this.state = d.state;
+      if (d.state.phase === 'playing') this.movesSeen = 0;
+      this.emit('state', d.state);
+    } catch { /* transient */ }
+  }
+
+  async leave() {
+    this._closed = true;
+    this._stopLoops();
+    this._teardownPeer();
+    try { await this._post('leave'); } catch { /* best effort */ }
+    this.roomId = this.token = null;
+    this.seat = -1;
+    this.state = null;
+  }
+
+  _send(obj) {
+    if (this._dc && this._dc.readyState === 'open') {
+      try { this._dc.send(JSON.stringify(obj)); } catch { /* channel died */ }
+    }
+  }
+
+  say(text) {
+    const t = String(text || '').slice(0, 120);
+    if (t) this._send({ t: 'chat', text: t });
+  }
+
+  // ── WebRTC ──────────────────────────────────────────────────────
+  async _openPeer() {
+    const ice = await this._post('ice').catch(() => ({ iceServers: [] }));
+    const pc = new RTCPeerConnection({
+      iceServers: ice.iceServers || [],
+      iceCandidatePoolSize: 2,
+    });
+    this._pc = pc;
+
+    pc.onicecandidate = (e) => {
+      if (e.candidate) this._post('signal', { payload: { c: e.candidate } }).catch(() => {});
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        this.connected = false;
+        this.emit('peer', { alive: this.oppAlive, connected: false });
+      }
+    };
+    pc.ondatachannel = (e) => this._bindChannel(e.channel);
+
+    if (!this._polite) {
+      this._bindChannel(pc.createDataChannel('bbg', { ordered: true }));
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await this._post('signal', { reset: true, payload: { sdp: pc.localDescription } });
+    }
+  }
+
+  _bindChannel(dc) {
+    this._dc = dc;
+    dc.onopen = () => {
+      this.connected = true;
+      this.emit('peer', { alive: this.oppAlive, connected: true });
+    };
+    dc.onclose = () => {
+      this.connected = false;
+      this.emit('peer', { alive: this.oppAlive, connected: false });
+    };
+    dc.onmessage = (e) => {
+      let m = null;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (!m || typeof m !== 'object') return;
+      if (m.t === 'move' && typeof m.uci === 'string' && Number.isInteger(m.ply)) {
+        // Only accept the next ply, and only from the seat that owns it.
+        if (m.ply !== this.movesSeen || m.ply % 2 === this.seat) return;
+        this.movesSeen = m.ply + 1;
+        this.emit('move', { uci: m.uci, ply: m.ply, viaChannel: true });
+      } else if (m.t === 'chat' && typeof m.text === 'string') {
+        this.emit('chat', { text: m.text.slice(0, 120) });
+      }
+    };
+  }
+
+  async _pollSignals() {
+    if (this._closed || !this._pc) return;
+    let d;
+    try { d = await this._post('signals', { cursor: this._sigCursor }); } catch { return; }
+    if (typeof d.len === 'number' && d.len < this._sigCursor) this._sigCursor = 0;  // list expired
+    this._sigCursor = d.cursor ?? this._sigCursor;
+    for (const msg of d.msgs || []) {
+      try {
+        if (msg.sdp) {
+          const desc = new RTCSessionDescription(msg.sdp);
+          if (desc.type === 'offer') {
+            await this._pc.setRemoteDescription(desc);
+            const answer = await this._pc.createAnswer();
+            await this._pc.setLocalDescription(answer);
+            await this._post('signal', { payload: { sdp: this._pc.localDescription } });
+          } else if (desc.type === 'answer' && this._pc.signalingState === 'have-local-offer') {
+            await this._pc.setRemoteDescription(desc);
+          }
+        } else if (msg.c) {
+          await this._pc.addIceCandidate(msg.c).catch(() => {});
+        }
+      } catch { /* a stale or duplicate signal; the relay carries on */ }
+    }
+  }
+
+  _teardownPeer() {
+    try { this._dc && this._dc.close(); } catch { /* already gone */ }
+    try { this._pc && this._pc.close(); } catch { /* already gone */ }
+    this._dc = this._pc = null;
+    this.connected = false;
+  }
+}

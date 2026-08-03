@@ -24,12 +24,17 @@ export class HUD {
       splat: $('gore-splat'),
       hoverCard: $('hoverCard'), hoverRank: $('hoverRank'),
       hoverWho: $('hoverWho'), hoverRole: $('hoverRole'),
+      versusPanel: $('versusPanel'), soloPanel: $('soloPanel'),
+      vsName: $('vsName'), roomCodeIn: $('roomCodeIn'), vsStatus: $('vsStatus'),
+      vsCode: $('vsCode'), vsCodeText: $('vsCodeText'), vsRooms: $('vsRooms'),
+      oppChip: $('oppChip'), oppName: $('oppName'), oppRoom: $('oppRoom'),
       promoGrid: $('promoGrid'), codexGrid: $('codexGrid'),
       overVerdict: $('overVerdict'), overReason: $('overReason'), overEpitaph: $('overEpitaph'),
       tallyKills: $('tallyKills'), tallyLosses: $('tallyLosses'), tallyMoves: $('tallyMoves'),
     };
     this.side = 0;
     this.level = 3;
+    this.mode = 'solo';
     this._bannerTimer = 0;
     this._whisperTimer = 0;
     this._cursor = '';
@@ -62,7 +67,25 @@ export class HUD {
       });
     }
 
+    for (const b of document.querySelectorAll('#modeChoices .choice')) {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#modeChoices .choice').forEach((x) => x.classList.remove('sel'));
+        b.classList.add('sel');
+        this.setMode(b.dataset.mode);
+      });
+    }
+
+    $('btnHost').addEventListener('click', () => this.h.host?.(this._name()));
+    $('btnJoin').addEventListener('click', () => this.h.joinRoom?.(this._code(), this._name()));
+    this.el.roomCodeIn.addEventListener('input', (e) => {
+      e.target.value = e.target.value.toUpperCase().replace(/[^A-Z2-9]/g, '').slice(0, 4);
+    });
+    this.el.roomCodeIn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') this.h.joinRoom?.(this._code(), this._name());
+    });
+
     $('btnStart').addEventListener('click', () => {
+      if (this.mode === 'versus') { this.vsStatus('Open a causeway, or join one with a code.'); return; }
       this.close('title');
       this.h.start?.(this.side, this.level);
     });
@@ -139,6 +162,65 @@ export class HUD {
     for (const b of root.querySelectorAll('button')) {
       b.classList.toggle('on', b.dataset.v === String(value));
     }
+  }
+
+  // ── versus ──────────────────────────────────────────────────────
+  _name() {
+    const raw = (this.el.vsName.value || '').trim();
+    const name = raw || `Warden ${Math.floor(Math.random() * 900 + 100)}`;
+    this.el.vsName.value = name;
+    try { localStorage.setItem('bbg:name', name); } catch { /* private mode */ }
+    return name;
+  }
+
+  _code() { return (this.el.roomCodeIn.value || '').trim().toUpperCase(); }
+
+  setMode(mode) {
+    this.mode = mode;
+    this.el.versusPanel.classList.toggle('on', mode === 'versus');
+    this.el.soloPanel.classList.toggle('off', mode === 'versus');
+    document.getElementById('btnStart').textContent =
+      mode === 'versus' ? 'WAITING ON A CAUSEWAY' : 'TOLL THE BELL';
+    if (mode === 'versus') {
+      try { this.el.vsName.value = this.el.vsName.value || localStorage.getItem('bbg:name') || ''; } catch { /* ignore */ }
+      this.h.refreshRooms?.();
+    }
+  }
+
+  vsStatus(html) { this.el.vsStatus.innerHTML = html || ''; }
+
+  showRoomCode(code) {
+    this.el.vsCode.classList.toggle('on', !!code);
+    this.el.vsCodeText.textContent = code || '----';
+  }
+
+  setRoomList(rooms) {
+    const box = this.el.vsRooms;
+    box.innerHTML = '';
+    if (!rooms || !rooms.length) return;
+    for (const r of rooms.slice(0, 6)) {
+      const el = document.createElement('button');
+      el.className = 'r';
+      el.innerHTML = `<span>${r.name.replace(/[<>]/g, '')}</span><span class="id">${r.id}</span>`;
+      el.addEventListener('click', () => {
+        this.el.roomCodeIn.value = r.id;
+        this.h.joinRoom?.(r.id, this._name());
+      });
+      box.appendChild(el);
+    }
+  }
+
+  /** The in-game presence chip: who, where, and how solid the link is. */
+  setOpponent(info) {
+    const chip = this.el.oppChip;
+    if (!info) { chip.classList.remove('on', 'live', 'p2p'); return; }
+    chip.classList.add('on');
+    chip.classList.toggle('live', !!info.alive);
+    chip.classList.toggle('p2p', !!info.connected);
+    this.el.oppName.textContent = info.name || 'WAITING…';
+    this.el.oppRoom.textContent = info.room
+      ? `${info.room}${info.connected ? ' · DIRECT' : info.alive ? ' · RELAY' : ' · GONE'}`
+      : '';
   }
 
   // ── overlays ────────────────────────────────────────────────────

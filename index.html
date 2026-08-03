@@ -184,6 +184,50 @@ button,.ui-btn{cursor:url('assets/cursors/pointer.png') 6 4, pointer}
   background:transparent;font-family:var(--mono);font-size:12px;letter-spacing:.18em;color:var(--bone-dim);transition:all .18s}
 .ghost-btn:hover{border-color:var(--edge-hot);color:var(--bone)}
 
+/* versus */
+.modes{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:14px 0 18px}
+#versusPanel{display:none}
+#versusPanel.on{display:block}
+#soloPanel.off{display:none}
+.vs-row{display:flex;gap:8px;margin-top:10px}
+.vs-field{flex:1;display:flex;flex-direction:column;gap:5px}
+.vs-field input{width:100%;padding:11px 12px;background:rgba(0,0,0,.5);
+  border:1px solid var(--edge);border-radius:2px;color:var(--bone);
+  font-family:var(--mono);font-size:13px;letter-spacing:.1em;outline:none}
+.vs-field input:focus{border-color:var(--edge-hot)}
+.vs-field input::placeholder{color:#5a5449;letter-spacing:.08em}
+#roomCodeIn{text-transform:uppercase;letter-spacing:.36em;text-align:center;font-size:17px}
+.vs-btn{padding:13px 16px;border:1px solid var(--edge);border-radius:2px;
+  background:rgba(0,0,0,.4);color:var(--bone);font-family:var(--display);
+  font-size:13px;letter-spacing:.18em;transition:all .18s;white-space:nowrap}
+.vs-btn:hover{border-color:var(--ember);background:rgba(45,24,12,.6);color:#ffd9b8}
+.vs-btn[disabled]{opacity:.4;pointer-events:none}
+#vsStatus{margin-top:12px;font-size:11.5px;line-height:1.7;color:var(--bone-dim);min-height:20px}
+#vsStatus b{color:var(--ember);font-family:var(--display);letter-spacing:.2em;font-size:14px}
+#vsCode{margin-top:14px;text-align:center;display:none}
+#vsCode.on{display:block}
+#vsCode .lbl{font-size:10.5px;letter-spacing:.22em;color:var(--bone-dim)}
+#vsCode .code{font-family:var(--display);font-size:44px;letter-spacing:.22em;color:var(--bone);
+  margin-top:6px;text-shadow:0 0 40px rgba(224,102,42,.35)}
+#vsRooms{margin-top:12px;max-height:132px;overflow-y:auto}
+#vsRooms .r{display:flex;justify-content:space-between;align-items:center;gap:8px;
+  padding:9px 11px;border:1px solid var(--edge);border-radius:2px;margin-bottom:5px;
+  font-size:11.5px;transition:all .15s}
+#vsRooms .r:hover{border-color:var(--edge-hot);background:rgba(28,18,12,.5)}
+#vsRooms .r .id{font-family:var(--display);letter-spacing:.2em;color:var(--ember);font-size:13px}
+
+/* opponent chip, in game */
+#oppChip{position:fixed;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);
+  z-index:12;display:none;align-items:center;gap:9px;padding:8px 14px;
+  background:rgba(7,8,10,.9);border:1px solid var(--edge);border-radius:2px;font-size:11.5px;
+  letter-spacing:.12em}
+#oppChip.on{display:flex}
+#oppChip .dot{width:8px;height:8px;border-radius:50%;background:#7d746a}
+#oppChip.live .dot{background:#5fd39a;box-shadow:0 0 10px #5fd39a}
+#oppChip.p2p .dot{background:#86e2ff;box-shadow:0 0 10px #86e2ff}
+#oppChip .who{font-family:var(--display);letter-spacing:.1em}
+#oppChip .rc{color:var(--bone-dim);font-size:10.5px}
+
 /* promotion */
 #promo .sheet{width:min(520px,92vw);text-align:center}
 .promo-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:18px}
@@ -259,6 +303,8 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 <div id="filmic"></div>
 <div id="gore-splat"></div>
 
+<div id="oppChip"><span class="dot"></span><span class="who" id="oppName">—</span><span class="rc" id="oppRoom"></span></div>
+
 <div id="hud">
   <div id="turnPlate" class="panel live">
     <div class="sidebar-mark"></div>
@@ -325,6 +371,33 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
       eleven hundred years, one flagstone at a time, and neither has ever
       been permitted to stop.</p>
 
+    <div class="eyebrow" style="text-align:left">How this is settled</div>
+    <div class="modes" id="modeChoices">
+      <button class="choice sel" data-mode="solo">
+        <div class="nm">SOLITARY</div>
+        <div class="ds">Against the opposing choir. It does not tire.</div>
+      </button>
+      <button class="choice" data-mode="versus">
+        <div class="nm">VERSUS</div>
+        <div class="ds">Against another living player, on a shared causeway.</div>
+      </button>
+    </div>
+
+    <div id="versusPanel">
+      <div class="vs-row">
+        <div class="vs-field"><input id="vsName" maxlength="12" placeholder="YOUR NAME" autocomplete="off"></div>
+        <button class="vs-btn" id="btnHost">OPEN A CAUSEWAY</button>
+      </div>
+      <div class="vs-row">
+        <div class="vs-field"><input id="roomCodeIn" maxlength="4" placeholder="CODE" autocomplete="off"></div>
+        <button class="vs-btn" id="btnJoin">JOIN</button>
+      </div>
+      <div id="vsCode"><div class="lbl">GIVE THEM THIS CODE</div><div class="code" id="vsCodeText">----</div></div>
+      <div id="vsStatus"></div>
+      <div id="vsRooms"></div>
+    </div>
+
+    <div id="soloPanel">
     <div class="eyebrow" style="text-align:left">Choose your dead</div>
     <div class="choices" id="sideChoices">
       <button class="choice sel" data-side="0">
@@ -344,6 +417,8 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
       <button class="diff sel" data-level="3"><img src="assets/asset-catalog/controller/input-digit-3.png" alt=""><div class="lb">WARDEN</div></button>
       <button class="diff" data-level="4"><img src="assets/asset-catalog/controller/input-digit-4.png" alt=""><div class="lb">SEER</div></button>
       <button class="diff" data-level="5"><img src="assets/asset-catalog/controller/input-digit-5.png" alt=""><div class="lb">THE BELL</div></button>
+    </div>
+
     </div>
 
     <button class="big-btn" id="btnStart">TOLL THE BELL</button>
