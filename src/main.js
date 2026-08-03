@@ -9,7 +9,7 @@ import { VFX } from './gfx/vfx.js';
 import { CameraRig } from './gfx/camera.js';
 import { HUD } from './ui/hud.js';
 import * as Viewport from './ui/viewport.js';
-import { Versus } from './net/versus.js';
+import { Versus, savedSession, forgetSession } from './net/versus.js';
 import {
   FACTIONS, ROSTER, SPRITE_META, TEXTURE, VFX_SHEET, KILL_RITE,
   PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, pieceDef,
@@ -269,6 +269,9 @@ async function init() {
     },
     fullscreen: onFullscreen,
     veil: setVeiled,
+    resumeGame: onResumeGame,
+    forgetGame: () => { forgetSession(); hud.vsStatus('Closed. The causeway keeps no record of it.'); },
+    claim: onClaim,
     welcomeDone: () => scheduleOpeningNudge(),
     cursorMove: moveCursor,
     cursorConfirm: confirmCursor,
@@ -330,10 +333,15 @@ async function init() {
     window.addEventListener(ev, hushVeil, { capture: true, passive: true });
   }
   document.addEventListener('visibilitychange', onVisibility);
-  window.addEventListener('pagehide', () => {
-    // Leaving mid-game concedes; otherwise the opponent waits on a ghost.
-    if (state.vs && state.started && !state.over) state.vs.leave();
-  });
+  // Nothing is sent when the page goes away. This used to concede the game,
+  // which meant a refresh — or on a phone, merely switching apps, since
+  // pagehide fires for a recoverable bfcache freeze too — handed the win to the
+  // opponent with no way back. Silence is now simply absence: the heartbeat
+  // lapses on its own, and the seat is waiting whenever its player returns.
+
+  // A seat left standing from a previous visit. Offered, never taken
+  // automatically — coming back should be a decision.
+  hud.showResume(savedSession());
 
   installReviewApi();
 
@@ -723,7 +731,10 @@ function startGame() {
   scheduleOpeningNudge();
 
   refreshLegal();
-  if (state.game.turn !== state.playerSide) queueAI();
+  // Never in versus: the other side is a person, and level 0 is normalised to
+  // 5 by the worker, so this had seat 1's own client searching White's opening
+  // at full strength and then being told its move did not reach anyone.
+  if (!state.vs && state.game.turn !== state.playerSide) queueAI();
 }
 
 // ── versus ────────────────────────────────────────────────────────
@@ -734,6 +745,62 @@ async function onRefreshRooms() {
     return;
   }
   try { hud.setRoomList(await new Versus().lobby()); } catch { /* no lobby is fine */ }
+}
+
+/**
+ * Take a seat back after being away. The credential in storage is only a
+ * claim to a seat — whether the game is still there, and what it looks like,
+ * is entirely the server's answer.
+ */
+async function onResumeGame() {
+  const saved = savedSession();
+  if (!saved) { hud.showResume(null); return; }
+  hud.showResume(null);
+  hud.vsStatus('Taking the seat back…');
+
+  const net = new Versus();
+  bindVersus(net);                 // listeners first: resume emits into them
+  try {
+    const { state: st } = await net.resume(saved.roomId, saved.token);
+    if (st.phase !== 'playing') {
+      forgetSession();
+      state.vs = null;
+      hud.vsStatus('It ended while you were gone.');
+    }
+  } catch (err) {
+    state.vs = null;
+    forgetSession();
+    hud.vsStatus(
+      err.status === 404 ? 'That causeway has closed.'
+        : err.status === 403 ? 'That seat is not yours any more.'
+        : 'That game cannot be restored. Its record is broken.');
+  }
+}
+
+async function onClaim() {
+  if (!state.vs) return;
+  const won = await state.vs.claim();
+  if (!won) hud.whisper('they are here after all.', 3);
+  else hud.whisper('the causeway is yours. nobody contested it.', 3);
+}
+
+function versusEpitaph(reason, won) {
+  if (reason === 'claimed') {
+    return won
+      ? 'They did not come back. The bell counts a silence as an answer, which is the whole trouble with it.'
+      : 'The causeway closed while you were gone. It does not wait, and it never has.';
+  }
+  if (reason === 'stalled') {
+    return won
+      ? 'They stood there long enough that the causeway called it. Nothing was decided. It rarely is.'
+      : 'You stood too long. The stone gets impatient before the dead do.';
+  }
+  if (reason === 'abandoned') {
+    return won
+      ? 'They walked off the causeway. The silence is yours by default, which is the least satisfying way to hold it.'
+      : 'You set the bell down and walked into the ash. The causeway does not mind. It has all the time there is.';
+  }
+  return 'Two living hands settled it. That is rarer here than you would think.';
 }
 
 function bindVersus(net) {
@@ -765,11 +832,23 @@ function bindVersus(net) {
           : won ? 'THE BELL IS YOURS' : 'THE OATH IS BROKEN',
         reason: (st.endReason || 'ended').toUpperCase().replace(/-/g, ' '),
         won: st.winnerSeat === null ? null : won,
-        epitaph: st.endReason === 'abandoned'
-          ? 'They walked off the causeway. The silence is yours by default, which is the least satisfying way to hold it.'
-          : 'Two living hands settled it. That is rarer here than you would think.',
+        epitaph: versusEpitaph(st.endReason, won),
       });
     }
+  });
+
+  // A seat taken back. This carries the whole position, so it does not go
+  // through the 'state' path above — that one starts a fresh board.
+  net.addEventListener('restore', async (e) => {
+    const { state: st, moves } = e.detail;
+    const opp = st.players.find((_, i) => i !== st.you);
+    hud.setOpponent({
+      name: opp ? opp.name : null, room: st.id,
+      alive: net.oppAlive, connected: net.connected,
+    });
+    hud.showRoomCode(null);
+    hud.close('title');
+    await startVersusGame(st, moves);
   });
 
   net.addEventListener('peer', (e) => {
@@ -778,6 +857,7 @@ function bindVersus(net) {
     hud.setOpponent({
       name: opp ? opp.name : null, room: net.roomId,
       alive: e.detail.alive, connected: e.detail.connected,
+      awayFor: e.detail.awayFor || 0, claimable: !!e.detail.claimable,
     });
     if (!e.detail.alive && state.started && !state.over) {
       hud.whisper('the other causeway has gone quiet', 3);
@@ -803,6 +883,12 @@ function bindVersus(net) {
       hud.whisper('the causeway closed', 3);
     } else if (e.detail.code === 'out-of-sync') {
       hud.whisper('the boards disagreed — reload to resync', 4);
+    } else if (e.detail.code === 'superseded') {
+      // The seat is being played somewhere else now. Stop, rather than let two
+      // windows argue about one game.
+      state.over = true;
+      hud.whisper('this oath was taken up in another window', 5);
+      hud.setOpponent({ name: null, room: net.roomId, alive: false, connected: false });
     }
   });
 }
@@ -841,7 +927,45 @@ async function onJoinRoom(code, playerName) {
   }
 }
 
-async function startVersusGame(st) {
+/**
+ * Rebuild a game that is already under way from the authoritative move list.
+ *
+ * Nothing is animated and nothing is presented: a player coming back expects
+ * the board to already be what it is, not to watch it played out. The list is
+ * the server's, so this cannot restore a position the opponent does not hold
+ * too — and if the record is broken it stops at the last ply that parsed
+ * rather than guessing.
+ */
+function replayVersus(moves) {
+  let applied = 0;
+  for (const uci of moves) {
+    const m = Chess.moveFromUci(state.game, uci);
+    if (!m) break;
+    if (m.captured) {
+      const loser = 1 - m.color;
+      if (loser === state.playerSide) state.losses++; else state.kills++;
+      state.souls[1 - loser] += Chess.pieceValue(m.captured) || 1;
+      hud.addGrave(loser, m.captured, state.souls[1 - loser]);
+    }
+    state.undoStack.push(Chess.makeMove(state.game, m));
+    state.sanList.push(m.san);
+    state.lastMove = { from: m.from, to: m.to };
+    applied++;
+  }
+  rebuildRigs();
+  hud.setMoveList(state.sanList);
+  hud.setTurn(state.game.turn, false);
+  if (state.lastMove) {
+    arena.clearTileStates(false);
+    arena.setTileState(state.lastMove.from, 0, 0, 0, 0.5);
+    arena.setTileState(state.lastMove.to, 0, 0, 0, 0.9);
+  }
+  refreshLegal();
+  updateMusic();
+  return applied;
+}
+
+async function startVersusGame(st, moves = null) {
   state.playerSide = st.yourSide;
   state.level = 0;
   await withTimeout(SFX.init(), 1500, 'audio init');
@@ -849,6 +973,17 @@ async function startVersusGame(st) {
   await withTimeout(music.unlock(), 1500, 'score unlock');
   startGame();
   const opp = st.players.find((_, i) => i !== st.you);
+
+  if (moves && moves.length) {
+    const n = replayVersus(moves);
+    hud.close('title');
+    hud.banner('YOU ARE RETURNED',
+      `${n} ${n === 1 ? 'toll' : 'tolls'} replayed · ${state.game.turn === state.playerSide ? 'your move' : 'their move'}`, 2.6);
+    setTimeout(() => {
+      if (state.vs) hud.whisper(state.vs.oppAlive ? 'they waited.' : 'they are not here either.', 3);
+    }, 1600);
+    return;
+  }
   hud.whisper(opp ? `${opp.name} stands opposite` : 'the other side is here', 3);
 }
 

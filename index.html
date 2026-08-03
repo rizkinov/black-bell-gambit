@@ -236,6 +236,15 @@ body.veiled #hud{visibility:hidden}
 #vsCode .lbl{font-size:10.5px;letter-spacing:.22em;color:var(--bone-dim)}
 #vsCode .code{font-family:var(--display);font-size:44px;letter-spacing:.22em;color:var(--bone);
   margin-top:6px;text-shadow:0 0 40px rgba(224,102,42,.35)}
+#vsResume{display:none;margin-bottom:14px;padding:13px 14px;
+  border:1px solid var(--ember);border-radius:2px;
+  background:linear-gradient(180deg,rgba(45,24,12,.55),rgba(12,8,6,.55))}
+#vsResume.on{display:block}
+#vsResume .rcode{font-family:var(--display);font-size:26px;letter-spacing:.24em;
+  color:var(--bone);margin-top:5px}
+#vsResume .rline{font-size:11.5px;line-height:1.65;color:var(--bone-dim);
+  font-style:italic;margin-top:4px}
+#vsResume .vs-row{margin-top:11px}
 #vsRooms{margin-top:12px;max-height:132px;overflow-y:auto}
 #vsRooms .r{display:flex;justify-content:space-between;align-items:center;gap:8px;
   padding:9px 11px;border:1px solid var(--edge);border-radius:2px;margin-bottom:5px;
@@ -254,6 +263,19 @@ body.veiled #hud{visibility:hidden}
 #oppChip.p2p .dot{background:#86e2ff;box-shadow:0 0 10px #86e2ff}
 #oppChip .who{font-family:var(--display);letter-spacing:.1em}
 #oppChip .rc{color:var(--bone-dim);font-size:10.5px}
+
+/* what is happening while somebody is away, and the only way to end it */
+#linkNote{position:fixed;top:calc(max(14px,env(safe-area-inset-top)) + 40px);left:50%;
+  transform:translateX(-50%);z-index:12;display:none;align-items:center;gap:10px;
+  padding:7px 13px;background:rgba(7,8,10,.92);border:1px solid var(--edge);
+  border-radius:2px;font-size:11px;letter-spacing:.06em;color:var(--bone-dim);
+  font-style:italic;max-width:min(420px,92vw);text-align:center}
+#linkNote.on{display:flex}
+#linkNote button{display:none;padding:6px 11px;border:1px solid var(--ember);border-radius:2px;
+  background:rgba(45,24,12,.7);color:#ffd9b8;font-family:var(--display);font-size:10.5px;
+  letter-spacing:.16em;white-space:nowrap;font-style:normal}
+#linkNote button:hover{background:rgba(70,36,16,.85)}
+#linkNote.can button{display:block}
 
 /* promotion */
 #promo .sheet{width:min(520px,92vw);text-align:center}
@@ -471,6 +493,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 <div id="gore-splat"></div>
 
 <div id="oppChip"><span class="dot"></span><span class="who" id="oppName">—</span><span class="rc" id="oppRoom"></span></div>
+<div id="linkNote"><span id="linkNoteText"></span><button id="btnClaim">CLAIM THE CAUSEWAY</button></div>
 
 <div id="hud">
   <div id="turnPlate" class="panel">
@@ -553,6 +576,15 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
     </div>
 
     <div id="versusPanel">
+      <div id="vsResume">
+        <div class="eyebrow">An oath left standing</div>
+        <div class="rcode" id="vsResumeCode">----</div>
+        <div class="rline" id="vsResumeLine"></div>
+        <div class="vs-row">
+          <button class="vs-btn" id="btnResume">RETURN TO IT</button>
+          <button class="vs-btn" id="btnForget">LET IT CLOSE</button>
+        </div>
+      </div>
       <div class="vs-row">
         <div class="vs-field"><input id="vsName" maxlength="12" placeholder="YOUR NAME" autocomplete="off"></div>
         <button class="vs-btn" id="btnHost">OPEN A CAUSEWAY</button>

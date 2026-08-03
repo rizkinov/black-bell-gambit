@@ -6,6 +6,10 @@ import { renderGuide, renderPanel, PANELS, hasSeenWelcome, markWelcomeSeen } fro
 
 const $ = (id) => document.getElementById(id);
 
+// Mirrors CLAIM_AFTER in api/versus.js. Only ever used to phrase a countdown;
+// the server is what actually grants or refuses a claim.
+const CLAIM_AFTER = 120;
+
 const PIECE_NAME = { p: 'FOOTMAN', n: 'HOUND', b: 'SEER', r: 'BULWARK', q: 'ARCHON', k: 'CROWN' };
 // The fiction renames every piece, which is atmospheric right up until a
 // player has to work out that a Hound is a knight. Say both, everywhere a
@@ -35,6 +39,8 @@ export class HUD {
       vsName: $('vsName'), roomCodeIn: $('roomCodeIn'), vsStatus: $('vsStatus'),
       vsCode: $('vsCode'), vsCodeText: $('vsCodeText'), vsRooms: $('vsRooms'),
       oppChip: $('oppChip'), oppName: $('oppName'), oppRoom: $('oppRoom'),
+      linkNote: $('linkNote'), linkNoteText: $('linkNoteText'),
+      vsResume: $('vsResume'), vsResumeCode: $('vsResumeCode'), vsResumeLine: $('vsResumeLine'),
       promoGrid: $('promoGrid'), codexGrid: $('codexGrid'),
       overVerdict: $('overVerdict'), overReason: $('overReason'), overEpitaph: $('overEpitaph'),
       tallyKills: $('tallyKills'), tallyLosses: $('tallyLosses'), tallyMoves: $('tallyMoves'),
@@ -101,6 +107,9 @@ export class HUD {
     $('btnCodexTitle').addEventListener('click', () => this.open('codex'));
     $('btnCodexClose').addEventListener('click', () => this.close('codex'));
     $('btnCodex').addEventListener('click', () => this.open('codex'));
+    $('btnResume')?.addEventListener('click', () => this.h.resumeGame?.());
+    $('btnForget')?.addEventListener('click', () => { this.showResume(null); this.h.forgetGame?.(); });
+    $('btnClaim')?.addEventListener('click', () => this.h.claim?.());
     $('btnGuide')?.addEventListener('click', () => this.openGuide());
     $('btnGuideTitle')?.addEventListener('click', () => this.openGuide());
     $('btnGuideRites')?.addEventListener('click', () => { this.close('settings'); this.openGuide(); });
@@ -252,7 +261,12 @@ export class HUD {
   /** The in-game presence chip: who, where, and how solid the link is. */
   setOpponent(info) {
     const chip = this.el.oppChip;
-    if (!info) { chip.classList.remove('on', 'live', 'p2p'); return; }
+    const note = this.el.linkNote;
+    if (!info) {
+      chip.classList.remove('on', 'live', 'p2p');
+      note?.classList.remove('on', 'can');
+      return;
+    }
     chip.classList.add('on');
     chip.classList.toggle('live', !!info.alive);
     chip.classList.toggle('p2p', !!info.connected);
@@ -260,6 +274,50 @@ export class HUD {
     this.el.oppRoom.textContent = info.room
       ? `${info.room}${info.connected ? ' · DIRECT' : info.alive ? ' · RELAY' : ' · GONE'}`
       : '';
+    this._setLinkNote(info);
+  }
+
+  /**
+   * What is happening while the other side is away, and the one button that
+   * ends it. The countdown here is only a hint — the server decides whether a
+   * claim is allowed, so nobody loses a game in the second they came back.
+   */
+  _setLinkNote(info) {
+    const note = this.el.linkNote;
+    if (!note) return;
+    if (info.alive || !info.room) { note.classList.remove('on', 'can'); return; }
+    if (info.claimable) {
+      this.el.linkNoteText.textContent = 'they have not come back.';
+      note.classList.add('on', 'can');
+      return;
+    }
+    const left = Math.max(0, CLAIM_AFTER - (info.awayFor || 0));
+    const mm = Math.floor(left / 60), ss = String(Math.floor(left % 60)).padStart(2, '0');
+    this.el.linkNoteText.textContent =
+      `they have gone quiet. ${mm}:${ss} until the causeway is yours to claim.`;
+    note.classList.add('on');
+    note.classList.remove('can');
+  }
+
+  /**
+   * The card on the title screen offering a game back. Shown only when a
+   * credential from a previous visit is still in storage; whether the game is
+   * really still there is the server's answer, not ours.
+   */
+  showResume(session) {
+    const box = this.el.vsResume;
+    if (!box) return;
+    if (!session) { box.classList.remove('on'); return; }
+    this.el.vsResumeCode.textContent = session.roomId;
+    const mins = Math.round((Date.now() - (session.savedAt || Date.now())) / 60000);
+    const when = !session.savedAt || Date.now() < session.savedAt ? ''
+      : mins < 1 ? ' · left a moment ago'
+      : mins === 1 ? ' · left a minute ago'
+      : mins < 60 ? ` · left about ${mins} minutes ago`
+      : ' · left a while ago';
+    this.el.vsResumeLine.textContent =
+      `${session.oppName ? `against ${session.oppName}` : 'a game in progress'}${when}`;
+    box.classList.add('on');
   }
 
 

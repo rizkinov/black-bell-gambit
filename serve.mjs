@@ -44,6 +44,11 @@ const rooms = new Map();          // id -> room
 const sigs = new Map();           // `${id}:${seat}` -> string[]
 const moves = new Map();          // id -> uci[]
 const beats = new Map();          // `${id}:${seat}` -> ms
+const seenAt = new Map();         // `${id}:${seat}` -> s   (outlives an absence)
+const movedAt = new Map();        // id -> s
+const CLAIM_AFTER = 120;
+const STALL_AFTER = 600;
+const devStale = (room, you, b) => ((b.epoch | 0) || 1) < ((room.players[you] || {}).epoch || 1);
 const nowS = () => Math.floor(Date.now() / 1000);
 const rid = () => {
   const c = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -67,13 +72,14 @@ function devVersus(b) {
       const id = rid();
       const token = Math.random().toString(16).slice(2);
       const r = {
-        id, players: [{ name: b.playerName, token }], phase: 'waiting',
+        id, players: [{ name: b.playerName, token, epoch: 1 }], phase: 'waiting',
         startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1',
         result: null, endReason: null, winnerSeat: null,
         rematch: [false, false], round: 1, version: 0, createdAt: nowS(),
       };
       rooms.set(id, r); moves.set(id, []);
-      return { roomId: id, token, state: pub(r, 0) };
+      seenAt.set(`${id}:0`, nowS()); movedAt.set(id, nowS());
+      return { roomId: id, token, epoch: 1, state: pub(r, 0) };
     }
     case 'lobby':
       return { rooms: [...rooms.values()].filter(r => r.phase === 'waiting')
@@ -82,18 +88,67 @@ function devVersus(b) {
       if (!room) return { __status: 404, error: 'no-room' };
       if (room.phase !== 'waiting' || room.players.length >= 2) return { __status: 409, error: 'room-full' };
       const token = Math.random().toString(16).slice(2);
-      room.players.push({ name: b.playerName, token });
+      room.players.push({ name: b.playerName, token, epoch: 1 });
       room.phase = 'playing'; room.version++;
-      return { roomId: room.id, token, state: pub(room, 1) };
+      seenAt.set(`${room.id}:1`, nowS()); movedAt.set(room.id, nowS());
+      return { roomId: room.id, token, epoch: 1, state: pub(room, 1) };
+    }
+    case 'resume': {
+      if (!room) return { __status: 404, error: 'no-room' };
+      if (you < 0) return { __status: 403, error: 'bad-token' };
+      room.players[you].epoch = ((room.players[you].epoch || 1) + 1);
+      seenAt.set(`${room.id}:${you}`, nowS());
+      const t = beats.get(`${room.id}:${1 - you}`) || 0;
+      return {
+        roomId: room.id, epoch: room.players[you].epoch, state: pub(room, you),
+        moves: (moves.get(room.id) || []).slice(),
+        oppAlive: room.players.length < 2 || Date.now() - t < 25000,
+      };
     }
     case 'state': {
       if (!room) return { __status: 404, error: 'no-room' };
       if (you < 0) return { __status: 403, error: 'bad-token' };
-      const t = beats.get(`${room.id}:${1 - you}`) || 0;
-      return { state: pub(room, you), oppAlive: room.players.length < 2 || Date.now() - t < 25000 };
+      const other = 1 - you;
+      const t = beats.get(`${room.id}:${other}`) || 0;
+      const alive = room.players.length < 2 || Date.now() - t < 25000;
+      const seen = seenAt.get(`${room.id}:${other}`) || room.createdAt;
+      const mv = movedAt.get(room.id) || room.createdAt;
+      const plies = (moves.get(room.id) || []).length;
+      return {
+        state: pub(room, you), oppAlive: alive,
+        awayFor: alive ? 0 : Math.max(0, nowS() - seen),
+        stalledFor: Math.max(0, nowS() - mv),
+        claimable: room.phase === 'playing'
+          && ((!alive && nowS() - seen >= CLAIM_AFTER)
+            || (nowS() - mv >= STALL_AFTER && plies % 2 === other)),
+        plies, yourEpoch: (room.players[you] || {}).epoch || 1,
+      };
+    }
+    case 'claim': {
+      if (!room) return { __status: 404, error: 'no-room' };
+      if (you < 0) return { __status: 403, error: 'bad-token' };
+      if (devStale(room, you, b)) return { __status: 409, error: 'stale-session' };
+      if (room.phase !== 'playing') return { state: pub(room, you) };
+      const other = 1 - you;
+      const t = beats.get(`${room.id}:${other}`) || 0;
+      const alive = Date.now() - t < 25000;
+      const seen = seenAt.get(`${room.id}:${other}`) || room.createdAt;
+      const mv = movedAt.get(room.id) || room.createdAt;
+      const plies = (moves.get(room.id) || []).length;
+      const gone = !alive && nowS() - seen >= CLAIM_AFTER;
+      const stalled = nowS() - mv >= STALL_AFTER && plies % 2 === other;
+      if (!gone && !stalled) return { __status: 409, error: 'still-here', awayFor: Math.max(0, nowS() - seen) };
+      room.winnerSeat = you; room.result = 'win';
+      room.endReason = gone ? 'claimed' : 'stalled';
+      room.phase = 'over'; room.version++;
+      return { state: pub(room, you) };
     }
     case 'heartbeat':
-      if (room && you >= 0) beats.set(`${room.id}:${you}`, Date.now());
+      if (room && you >= 0) {
+        if (devStale(room, you, b)) return { __status: 409, error: 'stale-session' };
+        beats.set(`${room.id}:${you}`, Date.now());
+        seenAt.set(`${room.id}:${you}`, nowS());
+      }
       return { ok: true };
     case 'signal': {
       if (!room || you < 0) return { __status: 404, error: 'no-room' };
@@ -115,9 +170,16 @@ function devVersus(b) {
       if (room.phase !== 'playing') return { __status: 409, error: 'not-playing' };
       const list = moves.get(room.id) || [];
       if (b.ply % 2 !== you) return { __status: 409, error: 'not-your-turn' };
+      if (devStale(room, you, b)) return { __status: 409, error: 'stale-session' };
+      const uci = String(b.uci).toLowerCase();
+      // Same idempotence as the real thing: a retried identical ply is not a
+      // second append.
+      if (list.length === b.ply + 1 && list[b.ply] === uci) return { ok: true, ply: list.length };
       if (list.length !== b.ply) return { __status: 409, error: 'out-of-sync', moves: list, expectedPly: list.length };
-      list.push(String(b.uci).toLowerCase());
+      list.push(uci);
       moves.set(room.id, list);
+      movedAt.set(room.id, nowS());
+      seenAt.set(`${room.id}:${you}`, nowS());
       return { ok: true, ply: list.length };
     }
     case 'moves': {
@@ -147,6 +209,7 @@ function devVersus(b) {
       return { state: pub(room, room.players.findIndex(p => p && p.token === b.token)) };
     }
     case 'leave': {
+      if (room && you >= 0 && devStale(room, you, b)) return { ok: true };
       if (room && you >= 0) {
         if (room.phase === 'waiting') rooms.delete(room.id);
         else if (room.phase === 'playing') {

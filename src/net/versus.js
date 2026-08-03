@@ -15,6 +15,31 @@
  */
 
 const API = '/api/versus';
+
+/**
+ * The one thing that survives the tab: a credential, never a position.
+ *
+ * Board, phase, whose move, the result — none of it is kept here. A returning
+ * client asks the server for all of that, so a resume can fail cleanly but can
+ * never restore a game that is subtly wrong. `seat`, `round` and `oppName` are
+ * only there to phrase the card on the title screen before the server answers.
+ */
+const SESSION_KEY = 'bbg:vs';
+
+export function savedSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw);
+    if (!s || s.v !== 1 || !/^[A-Z2-9]{4}$/.test(s.roomId || '') || !s.token) return null;
+    return s;
+  } catch { return null; }
+}
+
+export function forgetSession() {
+  try { localStorage.removeItem(SESSION_KEY); } catch { /* private mode */ }
+}
+
 const POLL_FAST = 900;      // ms — while it is the opponent's turn
 const POLL_SLOW = 2600;     // ms — while it is ours
 const HEARTBEAT = 10000;
@@ -25,7 +50,10 @@ export class Versus extends EventTarget {
     super();
     this.roomId = null;
     this.token = null;
+    this.epoch = 1;              // bumped every time this seat is taken up
     this.seat = -1;
+    this.awayFor = 0;            // seconds the opponent has been gone
+    this.claimable = false;      // may we end it in our favour yet?
     this.state = null;
     this.connected = false;      // DataChannel open
     this.oppAlive = true;
@@ -46,7 +74,9 @@ export class Versus extends EventTarget {
     const r = await fetch(API, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, roomId: this.roomId, token: this.token, ...body }),
+      body: JSON.stringify({
+        action, roomId: this.roomId, token: this.token, epoch: this.epoch, ...body,
+      }),
     });
     let data = null;
     try { data = await r.json(); } catch { /* non-JSON error page */ }
@@ -121,6 +151,7 @@ export class Versus extends EventTarget {
   _enter(d, seat) {
     this.roomId = d.roomId;
     this.token = d.token;
+    this.epoch = d.epoch || 1;
     this.seat = seat;
     this._adopt(d.state);
     // The impolite peer makes the offer; the polite one always answers. That is
@@ -128,9 +159,74 @@ export class Versus extends EventTarget {
     // peer connection — only _adopt's initial call may set it.
     this._polite = seat === 1;
     this._closed = false;
+    this._remember();
     this.emit('state', d.state);
     this._startLoops();
     this._openPeer().catch(() => { /* the move list carries the game regardless */ });
+  }
+
+  _remember() {
+    if (!this.roomId || !this.token) return;
+    const opp = this.state && this.state.players
+      ? (this.state.players[1 - this.seat] || {}).name : null;
+    try {
+      localStorage.setItem(SESSION_KEY, JSON.stringify({
+        v: 1, roomId: this.roomId, token: this.token, epoch: this.epoch,
+        seat: this.seat, round: (this.state && this.state.round) || 1,
+        oppName: opp || null, savedAt: Date.now(),
+      }));
+    } catch { /* private mode: resume simply will not be offered */ }
+  }
+
+  /**
+   * Take a seat back after anything at all — a reload, a crash, a phone that
+   * locked, a network that died. Returns the position for the game to rebuild
+   * from; nothing is animated, the board simply already is what it is.
+   */
+  async resume(roomId, token) {
+    this.roomId = (roomId || '').toUpperCase();
+    this.token = token;
+    this.epoch = 1;
+    const d = await this._post('resume', { roomId: this.roomId, token });
+    this.epoch = d.epoch || 1;
+    this.seat = Number.isInteger(d.state.you) ? d.state.you : 0;
+    this._adopt(d.state);
+    this._polite = this.seat === 1;
+    this._closed = false;
+    this.oppAlive = d.oppAlive !== false;
+    const moves = d.moves || [];
+    this.movesSeen = moves.length;
+    this._remember();
+    this.emit('restore', { state: d.state, moves });
+    this._startLoops();
+    this._openPeer().catch(() => { /* the move list carries the game regardless */ });
+    return { state: d.state, moves };
+  }
+
+  /**
+   * End a game the other side walked away from. The server refuses unless they
+   * really have been gone, so this can be offered a little eagerly without ever
+   * taking a game from someone who is still there.
+   */
+  async claim() {
+    try {
+      const d = await this._post('claim');
+      const wasPolite = this._polite;
+      this._adopt(d.state);
+      this._polite = wasPolite;
+      this.emit('state', d.state);
+      return true;
+    } catch (err) {
+      if (err.status === 409 && err.data && err.data.error === 'still-here') {
+        this.claimable = false;
+        this.awayFor = err.data.awayFor || 0;
+        this.emit('peer', {
+          alive: this.oppAlive, connected: this.connected,
+          awayFor: this.awayFor, claimable: false,
+        });
+      }
+      return false;
+    }
   }
 
   _startLoops() {
@@ -173,17 +269,35 @@ export class Versus extends EventTarget {
       const wasPolite = this._polite;
       this._adopt(d.state);
       this._polite = wasPolite;      // the peer connection outlives the seats
-      if (d.oppAlive !== this.oppAlive) {
+      // Someone took this seat up somewhere else. Everything we send from here
+      // would be refused anyway, so stop rather than fight a newer tab.
+      if (Number.isInteger(d.yourEpoch) && d.yourEpoch > this.epoch) {
+        this._closed = true;
+        this._stopLoops();
+        this._teardownPeer();
+        this.emit('error', { code: 'superseded' });
+        return;
+      }
+      const away = d.awayFor || 0;
+      const canClaim = !!d.claimable;
+      if (d.oppAlive !== this.oppAlive || away !== this.awayFor || canClaim !== this.claimable) {
         this.oppAlive = d.oppAlive;
-        this.emit('peer', { alive: d.oppAlive, connected: this.connected });
+        this.awayFor = away;
+        this.claimable = canClaim;
+        this.emit('peer', {
+          alive: d.oppAlive, connected: this.connected,
+          awayFor: away, claimable: canClaim,
+        });
       }
       if (d.state.phase !== prevPhase || d.state.round !== prevRound) {
         this.emit('state', d.state);
         // A new round resets the list; forget what we had applied.
-        if (d.state.round !== prevRound) this.movesSeen = 0;
+        if (d.state.round !== prevRound) { this.movesSeen = 0; this._remember(); }
       }
+      // A finished game is not something to come back to.
+      if (d.state.phase === 'over') forgetSession();
     } catch (err) {
-      if (err.status === 404) this.emit('error', { code: 'room-gone' });
+      if (err.status === 404) { forgetSession(); this.emit('error', { code: 'room-gone' }); }
     }
   }
 
@@ -222,6 +336,7 @@ export class Versus extends EventTarget {
   async reportResult(winnerSeat, reason) {
     try {
       const d = await this._post('result', { winnerSeat, reason });
+      forgetSession();
       const wasPolite = this._polite;
       this._adopt(d.state);
       this._polite = wasPolite;
@@ -244,6 +359,7 @@ export class Versus extends EventTarget {
     this._closed = true;
     this._stopLoops();
     this._teardownPeer();
+    forgetSession();
     try { await this._post('leave'); } catch { /* best effort */ }
     this.roomId = this.token = null;
     this.seat = -1;
