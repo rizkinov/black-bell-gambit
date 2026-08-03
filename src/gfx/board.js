@@ -881,7 +881,7 @@ export class Arena {
       }
     }
 
-    this._goreLevel = Math.max(0, this._goreLevel - dt * 1.35);
+    this._goreLevel = Math.max(0, this._goreLevel - dt * 2.1);
     this.goreLight.intensity = this._goreLevel * 5.5;
 
     if (this.pall) this.pall.rotation.y += dt * 0.006;

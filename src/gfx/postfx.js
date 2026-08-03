@@ -297,7 +297,7 @@ void main() {
 	col = mix( col, ARTERIAL * ( 0.22 + 1.05 * lum ), clamp( blood * 0.72, 0.0, 1.0 ) );
 
 	float vd = r * 1.42;
-	float vig = 1.0 - clamp( uVignette + blood * 0.4, 0.0, 1.6 ) * smoothstep( 0.3, 1.12, vd );
+	float vig = 1.0 - clamp( uVignette + blood * 0.2, 0.0, 1.6 ) * smoothstep( 0.3, 1.12, vd );
 	col *= clamp( vig, 0.0, 1.0 );
 
 	// film grain: triangular PDF, clumped density, ~24 exposures a second

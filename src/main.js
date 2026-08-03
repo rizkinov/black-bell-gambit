@@ -624,6 +624,20 @@ function onSetting(key, value) {
   }
 }
 
+/**
+ * How hard the screen itself should react to a killing.
+ *
+ * The Rites have always offered a GORE control, but it only ever governed the
+ * decals, the bodies and the sound. The full-screen arterial wash fired at full
+ * strength whatever it was set to — and that is the one part of the effect you
+ * cannot look away from, because it grades the whole picture: the image mixes
+ * toward a dark red and the vignette closes in, so a capture reads as the
+ * lighting changing rather than as a hit landing.
+ */
+function goreOnScreen() {
+  return settings.gore >= 2 ? 1 : settings.gore === 1 ? 0.5 : 0;
+}
+
 function applyQuality(q) {
   perf.scale = 1;
   perf.good = 0;
@@ -1286,8 +1300,11 @@ async function presentKill(attacker, victim, move) {
       hitstop(TIMING.hitstop * (0.7 + rite.shake));
       rig.shake(rite.shake * 1.35);
       rig.focusOn(_w, { weight: 0.55, push: 1.9, hold: 1.1 });
-      arena.pulseGore(1.1 * rite.blood);
-      post.pulseBlood(Math.min(1, 0.55 * rite.blood));
+      // 0.34 rather than 0.55: at the old strength a heavy piece washed well
+      // over half the screen arterial red for a third of a second, which on a
+      // phone reads as the lights going out rather than as a blow.
+      arena.pulseGore(1.1 * rite.blood * goreOnScreen());
+      post.pulseBlood(Math.min(1, 0.34 * rite.blood) * goreOnScreen());
 
       vfx.plate(rite.vfx, _w, { duration: 0.5, from: 0.5, to: 2.6 * (0.7 + rite.shake) });
       vfx.butcher(_w, _dir, faction, rite.blood);
@@ -1433,8 +1450,8 @@ async function presentEnding(status, move) {
     SFX.play('checkmate_bell', { volume: 1 });
     hud.banner('CHECKMATE', '', 2.6);
     rig.shake(0.9);
-    post.pulseBlood(0.8);
-    arena.pulseGore(2.2);
+    post.pulseBlood(0.8 * goreOnScreen());
+    arena.pulseGore(2.2 * goreOnScreen());
 
     if (k) {
       worldOfSquare(k.square, _w).setY(k.def.height * 0.55);
