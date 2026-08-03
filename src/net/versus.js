@@ -59,13 +59,22 @@ export class Versus extends EventTarget {
     return data;
   }
 
-  /** Is versus available at all on this deployment? */
+  /**
+   * Is versus available at all on this deployment?
+   *
+   * Ask the lobby, not `ice`. ICE is the one action that needs no database —
+   * it answers with a pair of public STUN servers whether or not anything is
+   * configured — so probing it reported versus as ready on a deployment with
+   * no Redis behind it, and the failure surfaced later as an unexplained
+   * error on the first attempt to open a room. The lobby answers 503 until
+   * there is somewhere to keep the rooms.
+   */
   static async available() {
     try {
       const r = await fetch(API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'ice' }),
+        body: JSON.stringify({ action: 'lobby' }),
       });
       return r.ok;
     } catch { return false; }
