@@ -592,20 +592,23 @@ function glottalWave(open) {
  * makes one creature sound bigger than another.
  */
 function tractOf(v, out, P, t, dur, r) {
-  // A cascade of peaking filters ADDS its boosts. Four of them at +12, +10, +7
-  // and +5 dB is +34 dB through the middle of the voice — a factor of fifty —
-  // and it was landing on a signal a waveshaper had already driven to full
-  // scale. That is what "sounds like the audio interface crashed" was: not a
-  // rough voice but a clipped one, forty decibels into a compressor.
-  //
   // A vocal tract does not amplify. It redistributes: peaks at the formants,
-  // troughs between them, roughly unity overall. So the cascade is trimmed by
-  // what it adds. Most of the sum, not all of it — the filters are far enough
-  // apart that they never all peak at once, and taking the whole sum back out
-  // leaves the voice thin.
-  let sumDb = 0;
-  for (let i = 0; i < P.formants.length; i++) sumDb += P.formants[i][2];
-  const trim = Math.pow(10, (-sumDb * 0.78) / 20) * (P.makeup || 1);
+  // troughs between them, near unity overall. So the tube is normalised by the
+  // boost it actually applies, and `makeup` hands that back after — the
+  // cancellation is the point. Attenuate before the saturating curve, restore
+  // after the tube, and what is left of the round trip is shape and not level.
+  //
+  // The boost it actually applies is max(formant dB), plus about a fifth of a
+  // decibel. Peaking filters only add where their responses overlap, and
+  // formants are far enough apart that they never do — measured across these
+  // voices the cascade peak is max + 0.10 to max + 0.22 dB. An earlier version
+  // of this took out 0.78 of the SUM, on the theory that a cascade sums its
+  // gains, and was wrong by twenty decibels. It made no audible difference,
+  // because it was handed straight back by the same makeup; the fault was that
+  // the code said something untrue and the next edit would have believed it.
+  let maxDb = 0;
+  for (let i = 0; i < P.formants.length; i++) maxDb = Math.max(maxDb, P.formants[i][2]);
+  const trim = Math.pow(10, -maxDb / 20) * (P.makeup || 1);
 
   const inp = nGain(v, 1);
   let node = inp;
@@ -658,11 +661,11 @@ function driveGain(amt) {
 function throat(v, out, t, P, r, level) {
   const dur = P.dur / r;
   // Put back exactly what the staging took out: the pad, the curve's own
-  // small-signal gain, and the cascade trim. What is left of the change is the
-  // shape of the thing, not its loudness.
-  let sumDb = 0;
-  for (let i = 0; i < P.formants.length; i++) sumDb += P.formants[i][2];
-  const staged = PAD * driveGain(P.drive) * Math.pow(10, (-sumDb * 0.78) / 20);
+  // small-signal gain, and the tube's peak. What is left is the shape of the
+  // thing, not its loudness.
+  let maxDb = 0;
+  for (let i = 0; i < P.formants.length; i++) maxDb = Math.max(maxDb, P.formants[i][2]);
+  const staged = PAD * driveGain(P.drive) * Math.pow(10, -maxDb / 20);
   const mouth = tractOf(v, out, { ...P, makeup: 1 / staged }, t, dur, r);
 
   // Roughness. Two modulators at rates that do not divide into each other, so
@@ -1291,9 +1294,9 @@ function veilCry(v, out, t, P, r, level) {
   // same tract — which means it takes the cascade trim. Without the matching
   // makeup it came out twenty decibels under everything else, and the audit
   // called it inaudible.
-  let sumDb = 0;
-  for (let i = 0; i < P.formants.length; i++) sumDb += P.formants[i][2];
-  const mouth = tractOf(v, out, { ...P, makeup: Math.pow(10, (sumDb * 0.78) / 20) }, t, dur, r);
+  let maxDb = 0;
+  for (let i = 0; i < P.formants.length; i++) maxDb = Math.max(maxDb, P.formants[i][2]);
+  const mouth = tractOf(v, out, { ...P, makeup: Math.pow(10, maxDb / 20) }, t, dur, r);
   const rough = nGain(v, 1 - P.rough.depth * 0.5);
   const rOsc = nOsc(v, 'sine', P.rough.hz);
   const rAmt = nGain(v, P.rough.depth * 0.5);
