@@ -1212,7 +1212,7 @@ const VOICES = {
   sorcerer: {
     dur: 1.1, f0: 424, contour: [[0, 0.6], [0.05, 1.12], [0.3, 0.98], [0.62, 1.04], [1, 0.48]],
     jitter: 0.026, open: 0.44, drive: 2.8,
-    rough: { hz: 96, depth: 0.74, wave: 'triangle', drift: 0.64 },
+    rough: { hz: 84, depth: 0.86, drift: 0.66 },
     sub: { ratio: 0.5, level: 0.24 },
     formants: [[760, 100, 12], [1520, 130, 11], [2950, 240, 9], [4200, 340, 6]],
     tract: 0.87, tilt: 5000,
