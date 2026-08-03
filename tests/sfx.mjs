@@ -181,6 +181,73 @@ for (const name of GRIM_CUES) {
   }
 }
 
+/**
+ * The voice table.
+ *
+ * A death cry is not a matter of taste in one respect: screams carry amplitude
+ * modulation in the 30-150 Hz band, and that band is what reads as alarm rather
+ * than as music. A roughness rate outside it is a tremolo or a buzz, whichever
+ * side it falls. The rest of these are the values that, wrong, produce the
+ * specific failure this bank started from — a brass instrument.
+ */
+{
+  const table = /const VOICES = \{([\s\S]*?)\n\};/.exec(src);
+  if (!table) {
+    console.log('FAIL  VOICES                 voice table not found');
+    fail++;
+  } else {
+    const entries = [...table[1].matchAll(/^  (\w+): \{([\s\S]*?)^  \},/gm)];
+    if (entries.length < 12) {
+      console.log(`FAIL  VOICES                 only ${entries.length} voices, expected one per creature`);
+      fail++;
+    }
+    let bad = 0;
+    for (const [, name, bodyText] of entries) {
+      const grab = (re) => { const m = re.exec(bodyText); return m ? parseFloat(m[1]) : null; };
+      const hz = grab(/rough:\s*\{\s*hz:\s*([\d.]+)/);
+      const depth = grab(/depth:\s*([\d.]+)/);
+      const f0 = grab(/f0:\s*([\d.]+)/);
+      const problems = [];
+      if (hz === null || hz < 30 || hz > 150) problems.push(`roughness ${hz}Hz is outside the 30-150Hz alarm band`);
+      if (depth === null || depth < 0.35) problems.push(`roughness depth ${depth} is a tremolo, not a tear`);
+      // f0 0 is the wraith, which has no folds at all and says so.
+      if (f0 === null) problems.push('no f0');
+      else if (f0 > 0 && (f0 < 60 || f0 > 900)) problems.push(`f0 ${f0}Hz is outside anything with a throat`);
+      // A contour that spans a wide interval smoothly is the slide again.
+      const c = /contour:\s*\[([\s\S]*?)\]\s*,\s*$/m.exec(bodyText);
+      if (c) {
+        const mults = [...c[1].matchAll(/,\s*([\d.]+)\]/g)].map((m) => parseFloat(m[1]));
+        if (mults.length) {
+          const span = Math.max(...mults) / Math.min(...mults);
+          if (span > 2.4) problems.push(`pitch contour spans ${span.toFixed(2)}x — that is a glissando`);
+        }
+      }
+      if (problems.length) {
+        bad++;
+        console.log(`FAIL  ${name.padEnd(22)} ${problems[0]}`);
+        for (const p of problems.slice(1)) console.log(`        ${p}`);
+      }
+    }
+    if (bad) fail += bad;
+    else console.log(`PASS  ${'voice table'.padEnd(22)} ${entries.length} throats, all inside the alarm band`);
+  }
+}
+
+// The source waveform is the other half of why the old cue was a trombone: a
+// sawtooth IS a buzzing reed. A voice runs on a glottal pulse.
+{
+  const t = /function throat\([\s\S]*?^\}/m.exec(src);
+  if (!t) {
+    console.log('FAIL  throat                 not found');
+    fail++;
+  } else if (!/nGlottis\(/.test(t[0]) || /nOsc\(v,\s*'sawtooth'/.test(t[0])) {
+    console.log('FAIL  throat                 voiced source is not a glottal pulse');
+    fail++;
+  } else {
+    console.log(`PASS  ${'throat'.padEnd(22)} voiced source is a glottal pulse`);
+  }
+}
+
 // A feedback delay on a kill is the other half of the laser recipe.
 for (const name of GRIM_CUES) {
   const fn = cues.get(name);

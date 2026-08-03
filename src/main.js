@@ -476,6 +476,14 @@ function installReviewApi() {
       return r;
     },
 
+    /** The same, for the ears. Plays every cue and measures what came out. */
+    async auditAudio(opts) {
+      const { runAudioAudit } = await import('./dev/audioAudit.js');
+      const r = await runAudioAudit(SFX, opts);
+      window.__audioAudit = r;
+      return r;
+    },
+
     stats() {
       const info = renderer.info;
       return {
@@ -1510,9 +1518,10 @@ async function presentKill(attacker, victim, move) {
 
       music.duck(0.45, 1.6);
 
-      const heavy = victim.def.weight > 0.8;
-      SFX.play(heavy ? 'death_collapse' : victim.type === KNIGHT ? 'death_gurgle' : 'death_shriek', {
-        volume: 0.9, delay: 0.13, rate: 0.85 + Math.random() * 0.3,
+      // Every creature has its own throat. The rate stays near 1: a voice is
+      // built around its own formants, and shifting it far is a chipmunk.
+      SFX.play('death_' + victim.def.sprite, {
+        volume: 0.9, delay: 0.13, rate: 0.94 + Math.random() * 0.12,
       });
 
       deathDone = victim.die({

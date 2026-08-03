@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Black Bell · the throats</title>
+<style>
+  :root{ --ink:#07080a; --bone:#d9cfbe; --dim:#8e8578; --ember:#e0662a; --edge:rgba(217,207,190,.14); }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--ink);color:var(--bone);font:14px ui-monospace,Menlo,monospace;padding:26px;line-height:1.6}
+  h1{font:600 21px ui-serif,Georgia,serif;letter-spacing:.14em;text-transform:uppercase}
+  p.lead{color:var(--dim);font-style:italic;margin:8px 0 22px;max-width:64ch}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px;margin-bottom:26px}
+  button{font:inherit;color:var(--bone);background:rgba(0,0,0,.4);border:1px solid var(--edge);
+    border-radius:2px;padding:12px 13px;text-align:left;cursor:pointer;transition:all .14s}
+  button:hover{border-color:var(--ember);background:rgba(45,24,12,.5)}
+  button b{display:block;font:600 14px ui-serif,Georgia,serif;letter-spacing:.1em}
+  button i{color:var(--dim);font-size:11.5px;font-style:normal}
+  .bar{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin-bottom:18px}
+  .bar button{padding:9px 14px}
+  #log{white-space:pre;font-size:12px;color:var(--dim);border-top:1px solid var(--edge);padding-top:14px;
+    max-height:44vh;overflow:auto}
+  .note{color:var(--ember)}
+</style>
+</head>
+<body>
+<h1>The throats</h1>
+<p class="lead">Every death cry in the game, on its own, so it can be judged by ear rather than
+by its numbers. Tap once to unlock audio, then anything else to hear it. Nothing here is part of the
+deployed site.</p>
+
+<div class="bar">
+  <button id="all">play them all in order</button>
+  <button id="audit">run the audio audit (~2 min)</button>
+  <span id="state" class="note">click anything to start audio</span>
+</div>
+
+<div class="grid" id="voices"></div>
+<h1 style="font-size:15px">The rest of the bank</h1>
+<div class="grid" id="rest" style="margin-top:12px"></div>
+<div id="log"></div>
+
+<script type="module">
+import { SFX } from './src/audio/sfx.js';
+import { ROSTER, FACTIONS } from './src/data/manifest.js';
+
+const log = (s) => { document.getElementById('log').textContent = s + '\n' + document.getElementById('log').textContent; };
+const titles = {};
+for (const side of [0, 1]) {
+  for (const def of Object.values(ROSTER[FACTIONS[side].id])) titles[def.sprite] = `${def.title} · ${def.role}`;
+}
+titles.hollow_lantern_warden = 'Hollow Lantern Warden · the gutter';
+
+let started = false;
+async function start() {
+  if (started) return;
+  started = true;
+  await SFX.init();
+  await SFX.resume();
+  document.getElementById('state').textContent = `audio running · ${SFX.context.sampleRate} Hz`;
+  build();
+}
+addEventListener('pointerdown', start, { once: true });
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function build() {
+  const voices = document.getElementById('voices');
+  const rest = document.getElementById('rest');
+  voices.innerHTML = ''; rest.innerHTML = '';
+  const names = Object.keys(SFX.cueNames);
+  for (const key of Object.keys(SFX.voices)) {
+    const V = SFX.voices[key];
+    const b = document.createElement('button');
+    b.innerHTML = `<b>${titles[key] || key}</b><i>${V.veil ? 'no throat' : `f0 ${V.f0} Hz`}
+      · roughness ${V.rough.hz} Hz · tract ${V.tract}</i>`;
+    b.onclick = () => { SFX.play('death_' + key, { volume: 1 }); log(`death_${key}`); };
+    voices.appendChild(b);
+  }
+  for (const n of names) {
+    if (n.startsWith('death_')) continue;
+    const b = document.createElement('button');
+    b.innerHTML = `<b>${n}</b>`;
+    b.onclick = () => { SFX.play(n, { volume: 1 }); log(n); };
+    rest.appendChild(b);
+  }
+}
+
+document.getElementById('all').onclick = async () => {
+  await start();
+  for (const key of Object.keys(SFX.voices)) {
+    log(`▶ ${titles[key] || key}`);
+    SFX.play('death_' + key, { volume: 1 });
+    await sleep(2200);
+  }
+  log('— done —');
+};
+
+document.getElementById('audit').onclick = async () => {
+  await start();
+  log('auditing…');
+  const { runAudioAudit } = await import('./src/dev/audioAudit.js');
+  const r = await runAudioAudit(SFX);
+  const w = (s, n) => String(s).padEnd(n);
+  log([
+    w('cue', 26) + w('peak', 7) + w('rms', 9) + w('centroid', 10) + w('rough', 7) + w('envHz', 7) + 'flat',
+    ...r.rows.map((x) => w(x.cue, 26) + w(x.peak, 7) + w(x.rms, 9) + w(x.centroid + 'Hz', 10)
+      + w(x.roughness, 7) + w(x.envPeakHz, 7) + x.flatness),
+    '',
+    ...r.findings.map((f) => `${f.severity.toUpperCase()}  ${f.cue}: ${f.detail}`),
+    JSON.stringify(r.summary),
+  ].join('\n'));
+  window.__audioAudit = r;
+};
+</script>
+</body>
+</html>

@@ -324,6 +324,13 @@ function nOsc(v, type, freq) {
   return o;
 }
 
+function nGlottis(v, wave, freq) {
+  const o = ctx.createOscillator();
+  o.setPeriodicWave(wave);
+  o.frequency.value = oq(freq);
+  return o;
+}
+
 function nNoise(v, kind, rate) {
   const s = ctx.createBufferSource();
   s.buffer = noiseBuffer(kind);
@@ -507,57 +514,186 @@ function shimmer(v, out, t, root, dur, voices, riseSemis, level, openHz, fromHz)
   return end;
 }
 
-// Two-formant throat: detuned saws + noise, pitch envelope, heavy grit.
-function voxLayer(v, out, t, f0, f1, f2, dur, fm1, fm2, drive, noiseMix, vibHz, vibCents, level) {
-  const mix = nGain(v, 1);
-  const sh = nShape(v, 'grit', drive, '4x');
-  const body = nGain(v, 0);
-  const end = envADSR(body.gain, t, level, dur * 0.12, dur * 0.22, 0.72, dur * 0.32, dur * 0.36);
-  mix.connect(sh); sh.connect(body);
+// ---------------------------------------------------------------------------
+// the throat
+//
+// What stood here was two detuned sawtooths through a pair of narrow bandpasses,
+// with the pitch walked down a fifth and a lowpass closing behind it. Every one
+// of those is a brass instrument. A sawtooth is a buzzing reed; two narrow
+// bandpasses are a bell flare; a falling pitch under a closing filter is a
+// slide. It could not have sounded like anything but a trombone, and at the
+// gurgle's 96 Hz with the lowpass down at 880, it sounded like the other thing.
+//
+// A voice is a different machine, and the differences are specific:
+//
+//  · The source is not a sawtooth. It is a puff of air through a valve that
+//    slams shut — the glottal pulse. Its spectrum falls about twice as steeply
+//    as a saw's, and that alone is most of the difference between a throat and
+//    a horn.
+//  · The tube above it COLOURS, it does not gate. Formants are a cascade of
+//    resonances riding on the source spectrum, not parallel bandpasses that
+//    throw away everything in between.
+//  · A cry is not a clean note. Screams are defined by ROUGHNESS: amplitude
+//    modulation in the 30-150 Hz band, centred around 65 Hz, which is the band
+//    the brain reads as alarm rather than as music (Arnal et al. 2015). Under it
+//    sit the nonlinear phenomena of a throat pushed past what it can hold —
+//    jitter, so the pitch never sits still; subharmonics, the folds flipping
+//    into half-period vibration, which is what a growl physically IS; and
+//    turbulence where the airflow breaks up.
+//
+// Every one of those is a parameter below, and the audit measures them.
+// ---------------------------------------------------------------------------
 
-  const fA = nBq(v, 'bandpass', fm1, 7);
-  const fB = nBq(v, 'bandpass', fm2, 9.5);
-  const gA = nGain(v, 0.85);
-  const gB = nGain(v, 0.5);
-  const thru = nGain(v, 0.3);
-  body.connect(fA); fA.connect(gA); gA.connect(out);
-  body.connect(fB); fB.connect(gB); gB.connect(out);
-  body.connect(thru); thru.connect(out);
-  sweepFreq(fA.frequency, t, fm1, t + dur, fm1 * rnd(0.6, 0.85));
-  sweepFreq(fB.frequency, t, fm2, t + dur, fm2 * rnd(0.55, 0.9));
+const glottalCache = new Map();
 
-  const lfo = nOsc(v, 'sine', vibHz);
-  const lfoAmt = nGain(v, vibCents);
-  lfo.connect(lfoAmt);
-  startSrc(v, lfo, t, end);
-
-  for (let i = 0; i < 2; i++) {
-    const o = nOsc(v, i ? 'sawtooth' : 'sawtooth', f0);
-    o.detune.value = i ? rnd(6, 22) : rnd(-22, -6);
-    lfoAmt.connect(o.detune);
-    // A throat does not glissando cleanly. Walk the pitch in short jittered
-    // steps instead of two smooth ramps — smooth ramps over a wide interval are
-    // exactly the Looney Tunes slide-whistle gesture.
-    o.frequency.setValueAtTime(oq(f0), t);
-    const legs = 7;
-    for (let k = 1; k <= legs; k++) {
-      const u = k / legs;
-      const target = u < 0.3 ? f0 + (f1 - f0) * (u / 0.3) : f1 + (f2 - f1) * ((u - 0.3) / 0.7);
-      const jit = target * rnd(0.88, 1.14);
-      o.frequency.exponentialRampToValueAtTime(oq(jit), t + dur * u * 0.95);
+/**
+ * A Rosenberg glottal pulse as a PeriodicWave — strictly, its derivative, since
+ * radiation from the lips differentiates the airflow and that is what leaves
+ * the mouth. `open` is the open quotient: how much of each cycle the folds
+ * spend apart. Low is pressed and shouted, high is breathy.
+ */
+function glottalWave(open) {
+  const key = open.toFixed(2);
+  let w = glottalCache.get(key);
+  if (w) return w;
+  const N = 512, H = 40;
+  const o = clamp(open, 0.25, 0.9);
+  const t1 = o * 0.62, t2 = o;           // opens slowly, shuts fast
+  const g = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    const u = i / N;
+    if (u < t1) g[i] = 0.5 * (1 - Math.cos(Math.PI * (u / t1)));
+    else if (u < t2) g[i] = Math.cos((Math.PI / 2) * ((u - t1) / (t2 - t1)));
+    else g[i] = 0;
+  }
+  const d = new Float32Array(N);
+  for (let i = 0; i < N; i++) d[i] = g[(i + 1) % N] - g[i];
+  const re = new Float32Array(H + 1), im = new Float32Array(H + 1);
+  for (let h = 1; h <= H; h++) {
+    let sr = 0, si = 0;
+    for (let i = 0; i < N; i++) {
+      const a = (-2 * Math.PI * h * i) / N;
+      sr += d[i] * Math.cos(a);
+      si += d[i] * Math.sin(a);
     }
-    const g = nGain(v, i ? 0.34 : 0.5);
-    o.connect(g); g.connect(mix);
+    re[h] = (2 * sr) / N;
+    im[h] = (2 * si) / N;
+  }
+  w = ctx.createPeriodicWave(re, im);
+  glottalCache.set(key, w);
+  return w;
+}
+
+/**
+ * The tube above the folds. A cascade of peaking resonances — the source
+ * spectrum passes through and is shaped, rather than being sieved into two
+ * narrow bands. `tract` is vocal tract length in reverse: a big body is a long
+ * tube, and a long tube has low formants. That single number is most of what
+ * makes one creature sound bigger than another.
+ */
+function tractOf(v, out, P, t, dur, r) {
+  const inp = nGain(v, 1);
+  let node = inp;
+  const scale = P.tract * r;
+  for (let i = 0; i < P.formants.length; i++) {
+    const f = P.formants[i][0] * scale;
+    const bw = P.formants[i][1] * scale;
+    const pk = nBq(v, 'peaking', f, clamp(f / bw, 0.5, 14), P.formants[i][2]);
+    // A mouth closes as the breath runs out and the resonances come down with
+    // it — by a tenth. Half is a wah pedal.
+    sweepFreq(pk.frequency, t, f, t + dur, f * 0.88);
+    node.connect(pk); node = pk;
+  }
+  const lip = nBq(v, 'lowpass', P.tilt * scale, 0.7);
+  node.connect(lip); lip.connect(out);
+  return inp;
+}
+
+/** Piecewise pitch contour: [[u, multiple of f0], ...]. */
+function contourAt(c, u) {
+  for (let i = 1; i < c.length; i++) {
+    if (u <= c[i][0]) {
+      const a = c[i - 1], b = c[i];
+      const k = (u - a[0]) / Math.max(1e-4, b[0] - a[0]);
+      return a[1] + (b[1] - a[1]) * k;
+    }
+  }
+  return c[c.length - 1][1];
+}
+
+/** One vocalisation, from a voice profile. */
+function throat(v, out, t, P, r, level) {
+  const dur = P.dur / r;
+  const mouth = tractOf(v, out, P, t, dur, r);
+
+  // Roughness. Two modulators at rates that do not divide into each other, so
+  // the amplitude never repeats — a single rate is a tremolo pedal, and two
+  // beating against each other is a throat coming apart.
+  //
+  // Both are sines on purpose. A sawtooth modulator sounds harsher but scatters
+  // its harmonics above 150 Hz, out of the band that carries the alarm; the
+  // audit caught that as roughness that measured lower the harsher it got.
+  const depth = P.rough.depth;
+  const rough = nGain(v, 1 - depth * 0.6);
+  const rOsc = nOsc(v, 'sine', P.rough.hz);
+  const rAmt = nGain(v, depth * 0.38);
+  sweepFreq(rOsc.frequency, t, P.rough.hz, t + dur, P.rough.hz * (P.rough.drift || 0.72));
+  rOsc.connect(rAmt); rAmt.connect(rough.gain);
+  const r2 = nOsc(v, 'sine', P.rough.hz * 0.61);
+  const r2Amt = nGain(v, depth * 0.22);
+  sweepFreq(r2.frequency, t, P.rough.hz * 0.61, t + dur, P.rough.hz * 0.61 * (P.rough.drift || 0.72) * 1.2);
+  r2.connect(r2Amt); r2Amt.connect(rough.gain);
+
+  // The nonlinearity belongs at the glottis, ahead of the tube — that is where
+  // a pressed voice actually distorts. Putting it after the formants is a
+  // fuzzbox on a horn, which is what it used to be.
+  const drive = nShape(v, P.shape || 'asym', P.drive, '4x');
+  rough.connect(drive); drive.connect(mouth);
+
+  const body = nGain(v, 0);
+  body.connect(rough);
+  const E = P.env;
+  const end = envADSR(body.gain, t, level, dur * E[0], dur * E[1], E[2], dur * E[3], dur * E[4]);
+  startSrc(v, rOsc, t, end);
+  startSrc(v, r2, t, end);
+
+  // The folds. One jitter walk, shared by every register, so a subharmonic
+  // reads as the same throat flipping down rather than as a second animal.
+  const wave = glottalWave(P.open);
+  const f0 = P.f0 * r * rnd(0.94, 1.07);
+  const steps = Math.max(8, Math.round(dur / 0.013));
+  const walk = new Float32Array(steps + 1);
+  for (let i = 0; i <= steps; i++) {
+    walk[i] = contourAt(P.contour, i / steps) * (1 + rnd(-P.jitter, P.jitter));
+  }
+  const regs = [[1, 1]];
+  if (P.sub) regs.push([P.sub.ratio, P.sub.level]);
+  for (let k = 0; k < regs.length; k++) {
+    const mult = regs[k][0];
+    const o = nGlottis(v, wave, f0 * mult * walk[0]);
+    const g = nGain(v, regs[k][1]);
+    o.connect(g); g.connect(body);
+    for (let i = 0; i <= steps; i++) {
+      o.frequency.setValueAtTime(oq(f0 * mult * walk[i]), t + dur * (i / steps));
+    }
     startSrc(v, o, t, end);
   }
-  if (noiseMix > 0) {
-    const n = nNoise(v, 'pink', rnd(0.9, 1.2));
-    const bp = nBq(v, 'bandpass', fm2 * 1.15, 2.2);
-    const g = nGain(v, noiseMix);
-    n.connect(bp); bp.connect(g); g.connect(mix);
-    startNoise(v, n, t, end);
+
+  // Turbulence: air that never made it into a tone. Through the same tube, so
+  // it belongs to the same body — and through the same roughness, because it is
+  // the same airflow being chopped. Routing it around the modulation was both
+  // wrong and measurable: it diluted the envelope and pulled every voice below
+  // the scream band in the audit.
+  let nEnd = end;
+  if (P.noise && P.noise.level > 0) {
+    const n = nNoise(v, P.noise.kind || 'pink', rnd(0.9, 1.15));
+    const hp = nBq(v, 'highpass', P.noise.hp * r, 0.7);
+    const ng = nGain(v, 0);
+    nEnd = envADSR(ng.gain, t, P.noise.level * level, dur * 0.08, dur * 0.3, 0.75, dur * 0.28, dur * 0.5);
+    n.connect(hp); hp.connect(ng); ng.connect(rough);
+    startNoise(v, n, t, nEnd);
   }
-  return end;
+  return Math.max(end, nEnd);
 }
 
 // Stone-on-stone: drifting resonant scrape over a dull body.
@@ -893,54 +1029,261 @@ function cueGoreBurst(v, t, r) {
   return Math.max(a, b, c, d, e);
 }
 
+// ---------------------------------------------------------------------------
+// who is screaming
+//
+// Thirteen throats. What separates them is mostly physical: `tract` is the
+// length of the tube (a big body is a long tube and a long tube has low
+// formants), `f0` is the mass of the folds, and the roughness rate is how fast
+// they are being torn apart. The rest is character.
+//
+//   dur      seconds at rate 1
+//   f0       fold frequency, Hz. A scream sits far above a speaking voice.
+//   contour  [normalised time, multiple of f0] — screams break, they do not glide
+//   jitter   cycle-to-cycle pitch scatter, ±fraction. 0.02 is a strained voice.
+//   open     glottal open quotient: low is pressed and shouted, high is breathy
+//   rough    {hz, depth, wave, drift} — the 30-150 Hz alarm band
+//   sub      {ratio, level} — period doubling. This is what a growl is.
+//   formants [centre Hz, bandwidth Hz, dB] before `tract` scaling
+//   tract    formant scaler. 1 is a person; 0.62 is something much larger
+//   tilt     lowpass above the formants: how dark the body is
+//   drive    glottal nonlinearity
+//   noise    {level, hp, kind} — turbulence, through the same tube
+//   env      [attack, decay, sustain, hold, release] as fractions of dur
+// ---------------------------------------------------------------------------
+
+const HUMAN_F = [[770, 90, 12], [1350, 110, 11], [2680, 190, 8], [3500, 280, 6]];
+const HOUND_F = [[560, 130, 12], [1420, 180, 10], [2900, 320, 7], [4100, 460, 5]];
+const GREAT_F = [[420, 110, 13], [1050, 160, 10], [2150, 300, 6], [3000, 420, 4]];
+
+const VOICES = {
+  // A person, and it sounds like one: the reference the others are bent away
+  // from. Screams live around 400 Hz, not at speaking pitch.
+  oathward_knight: {
+    dur: 1.15, f0: 395, contour: [[0, 0.55], [0.05, 1.06], [0.42, 1.0], [0.68, 0.82], [1, 0.52]],
+    jitter: 0.022, open: 0.42, drive: 2.4,
+    rough: { hz: 68, depth: 0.78, wave: 'sine', drift: 0.62 },
+    sub: { ratio: 0.5, level: 0.22 },
+    formants: HUMAN_F, tract: 1.0, tilt: 4200,
+    noise: { level: 0.16, hp: 1600 },
+    env: [0.03, 0.2, 0.7, 0.34, 0.43],
+  },
+  // Dead a long time. Dry, cracked, half the cry is air over a throat that no
+  // longer closes properly.
+  gravebound_stalker: {
+    dur: 0.9, f0: 268, contour: [[0, 0.7], [0.08, 1.02], [0.5, 0.9], [1, 0.58]],
+    jitter: 0.045, open: 0.62, drive: 2.0,
+    rough: { hz: 52, depth: 0.8, wave: 'sawtooth', drift: 0.55 },
+    sub: { ratio: 0.5, level: 0.34 },
+    formants: [[640, 130, 11], [1180, 160, 9], [2400, 300, 6], [3300, 400, 4]],
+    tract: 0.94, tilt: 3200,
+    noise: { level: 0.3, hp: 1200, kind: 'pink' },
+    env: [0.04, 0.24, 0.6, 0.3, 0.42],
+  },
+  // The other pawn: smaller, thinner, drowning in its own lantern oil.
+  lantern_wretch: {
+    dur: 0.85, f0: 452, contour: [[0, 0.8], [0.06, 1.1], [0.35, 0.96], [0.6, 1.02], [1, 0.6]],
+    jitter: 0.05, open: 0.5, drive: 2.6,
+    rough: { hz: 88, depth: 0.76, wave: 'sine', drift: 0.6 },
+    sub: { ratio: 0.5, level: 0.18 },
+    formants: [[820, 110, 12], [1620, 150, 10], [2950, 280, 7], [3900, 380, 5]],
+    tract: 1.12, tilt: 4600,
+    noise: { level: 0.34, hp: 2200, kind: 'gristle' },
+    env: [0.02, 0.18, 0.62, 0.28, 0.46],
+  },
+  // A dog, and dogs yelp: high, short, and gone. The demon is in the
+  // subharmonic underneath it — half-period vibration is what a growl is.
+  briar_hound: {
+    dur: 0.62, f0: 620, contour: [[0, 0.62], [0.04, 1.18], [0.22, 1.0], [0.5, 0.74], [1, 0.55]],
+    jitter: 0.035, open: 0.38, drive: 3.0,
+    rough: { hz: 104, depth: 0.82, wave: 'sawtooth', drift: 0.5 },
+    sub: { ratio: 0.5, level: 0.46 },
+    formants: HOUND_F, tract: 1.18, tilt: 5200,
+    noise: { level: 0.22, hp: 2400 },
+    env: [0.015, 0.16, 0.5, 0.24, 0.5],
+  },
+  // The same animal, colder and more brittle. Higher, tighter, less meat.
+  rimefen_hound: {
+    dur: 0.58, f0: 712, contour: [[0, 0.66], [0.035, 1.22], [0.2, 1.02], [0.46, 0.76], [1, 0.56]],
+    jitter: 0.028, open: 0.34, drive: 3.2,
+    rough: { hz: 122, depth: 0.76, wave: 'sawtooth', drift: 0.52 },
+    sub: { ratio: 0.5, level: 0.36 },
+    formants: [[640, 120, 12], [1580, 170, 10], [3200, 300, 8], [4600, 440, 5]],
+    tract: 1.24, tilt: 6000,
+    noise: { level: 0.26, hp: 3000, kind: 'crackle' },
+    env: [0.012, 0.14, 0.48, 0.22, 0.52],
+  },
+  // Tall and hollow. A long thin tube: low formants over a light voice, and
+  // more breath than throat.
+  ashstrider: {
+    dur: 1.05, f0: 330, contour: [[0, 0.75], [0.07, 1.04], [0.45, 0.94], [1, 0.55]],
+    jitter: 0.03, open: 0.68, drive: 1.7,
+    rough: { hz: 52, depth: 0.84, wave: 'sine', drift: 0.7 },
+    sub: { ratio: 0.5, level: 0.2 },
+    formants: [[520, 100, 12], [1120, 140, 10], [2250, 260, 7], [3150, 360, 5]],
+    tract: 0.82, tilt: 3400,
+    noise: { level: 0.42, hp: 1400, kind: 'pink' },
+    env: [0.05, 0.26, 0.64, 0.3, 0.44],
+  },
+  // Burning from the inside. The rasp is the point: heavy turbulence, hard
+  // drive, a throat full of embers.
+  cinder_seer: {
+    dur: 1.0, f0: 352, contour: [[0, 0.7], [0.06, 1.08], [0.38, 0.92], [0.7, 0.98], [1, 0.5]],
+    jitter: 0.055, open: 0.46, drive: 3.4,
+    rough: { hz: 74, depth: 0.84, wave: 'sawtooth', drift: 0.58 },
+    sub: { ratio: 0.5, level: 0.3 },
+    formants: [[700, 120, 11], [1450, 160, 10], [2700, 300, 8], [3800, 420, 5]],
+    tract: 0.98, tilt: 4400,
+    noise: { level: 0.5, hp: 1800, kind: 'crackle' },
+    env: [0.04, 0.22, 0.66, 0.3, 0.42],
+  },
+  // The working collapses inward: a voice with something inharmonic living in
+  // it. Pressed, bright, and wrong.
+  sorcerer: {
+    dur: 1.1, f0: 424, contour: [[0, 0.6], [0.05, 1.12], [0.3, 0.98], [0.62, 1.04], [1, 0.48]],
+    jitter: 0.026, open: 0.44, drive: 2.8,
+    rough: { hz: 96, depth: 0.74, wave: 'triangle', drift: 0.64 },
+    sub: { ratio: 0.5, level: 0.24 },
+    formants: [[760, 100, 12], [1520, 130, 11], [2950, 240, 9], [4200, 340, 6]],
+    tract: 1.04, tilt: 5000,
+    noise: { level: 0.2, hp: 2600 },
+    env: [0.03, 0.2, 0.68, 0.32, 0.42],
+  },
+  // A wall coming down. Big body, long tube, low folds — and slow roughness,
+  // because something that size comes apart slowly.
+  mire_bulwark: {
+    dur: 1.35, f0: 132, contour: [[0, 0.72], [0.08, 1.05], [0.5, 0.95], [1, 0.55]],
+    jitter: 0.03, open: 0.5, drive: 2.6,
+    rough: { hz: 38, depth: 0.82, wave: 'sawtooth', drift: 0.6 },
+    sub: { ratio: 0.5, level: 0.5 },
+    formants: GREAT_F, tract: 0.66, tilt: 2400,
+    noise: { level: 0.26, hp: 700, kind: 'brown' },
+    env: [0.05, 0.24, 0.68, 0.32, 0.42],
+    body: true,
+  },
+  // The iron splits open. Same mass, but it is thanking you as it falls:
+  // steadier, more voice, less collapse.
+  iron_penitent: {
+    dur: 1.3, f0: 148, contour: [[0, 0.8], [0.09, 1.02], [0.55, 0.96], [1, 0.6]],
+    jitter: 0.022, open: 0.54, drive: 2.2,
+    rough: { hz: 48, depth: 0.86, wave: 'sine', drift: 0.66 },
+    sub: { ratio: 0.5, level: 0.44 },
+    formants: [[450, 100, 13], [1150, 150, 10], [2300, 280, 7], [3200, 400, 4]],
+    tract: 0.7, tilt: 2600,
+    noise: { level: 0.22, hp: 800, kind: 'brown' },
+    env: [0.06, 0.26, 0.7, 0.3, 0.4],
+    body: true,
+  },
+  // A scream with no throat. There are no folds here to model, so there is no
+  // glottal source: an inharmonic pair of resonances over noise, sliding out of
+  // tune with itself. Deliberately not a voice.
+  tollveil_wraith: {
+    dur: 1.5, f0: 0, veil: true,
+    formants: [[1180, 140, 10], [2790, 220, 8], [4310, 380, 5], [6100, 600, 3]],
+    tract: 1.0, tilt: 7000,
+    rough: { hz: 62, depth: 0.8, wave: 'sine', drift: 0.5 },
+    noise: { level: 1, hp: 900, kind: 'white' },
+    env: [0.12, 0.3, 0.6, 0.3, 0.5],
+  },
+  // The largest throat on the causeway, with a bell in it. Very low folds,
+  // heavy period doubling, and the slowest roughness of anything here.
+  bell_warden: {
+    dur: 1.7, f0: 96, contour: [[0, 0.68], [0.07, 1.06], [0.42, 0.98], [0.72, 0.86], [1, 0.5]],
+    jitter: 0.026, open: 0.46, drive: 3.0,
+    rough: { hz: 33, depth: 0.86, wave: 'sawtooth', drift: 0.58 },
+    sub: { ratio: 0.5, level: 0.58 },
+    formants: [[380, 100, 14], [980, 150, 11], [1960, 280, 7], [2800, 400, 4]],
+    tract: 0.6, tilt: 2200,
+    noise: { level: 0.3, hp: 600, kind: 'brown' },
+    env: [0.05, 0.22, 0.72, 0.34, 0.4],
+    body: true, bell: 74,
+  },
+  // The one in the gutter. A hollower Warden: same body, no conviction.
+  hollow_lantern_warden: {
+    dur: 1.45, f0: 104, contour: [[0, 0.7], [0.08, 1.0], [0.5, 0.88], [1, 0.46]],
+    jitter: 0.04, open: 0.6, drive: 2.4,
+    rough: { hz: 36, depth: 0.8, wave: 'sawtooth', drift: 0.6 },
+    sub: { ratio: 0.5, level: 0.46 },
+    formants: [[400, 120, 12], [1020, 170, 9], [2050, 320, 6], [2900, 440, 3]],
+    tract: 0.64, tilt: 2000,
+    noise: { level: 0.42, hp: 620, kind: 'brown' },
+    env: [0.06, 0.26, 0.62, 0.3, 0.44],
+    body: true,
+  },
+};
+
+/**
+ * A wraith has no folds, so it gets no glottis: two inharmonic resonances over
+ * filtered noise, detuning against each other as the veil tears. It is the one
+ * voice here that is not modelling a throat, because the thing making it does
+ * not have one.
+ */
+function veilCry(v, out, t, P, r, level) {
+  const dur = P.dur / r;
+  const mouth = tractOf(v, out, P, t, dur, r);
+  const rough = nGain(v, 1 - P.rough.depth * 0.5);
+  const rOsc = nOsc(v, 'sine', P.rough.hz);
+  const rAmt = nGain(v, P.rough.depth * 0.5);
+  rOsc.connect(rAmt); rAmt.connect(rough.gain);
+  rough.connect(mouth);
+
+  const g = nGain(v, 0);
+  const E = P.env;
+  const end = envADSR(g.gain, t, level, dur * E[0], dur * E[1], E[2], dur * E[3], dur * E[4]);
+  g.connect(rough);
+  startSrc(v, rOsc, t, end);
+
+  const n = nNoise(v, 'white', rnd(0.8, 1.1));
+  const bp = nBq(v, 'bandpass', 2400 * r, 0.8);
+  sweepFreq(bp.frequency, t, 2400 * r, t + dur, 900 * r);
+  n.connect(bp); bp.connect(g);
+  startNoise(v, n, t, end);
+
+  // two thin partials, pulling apart
+  for (let i = 0; i < 2; i++) {
+    const o = nOsc(v, 'sine', (i ? 1183 : 787) * r);
+    sweepFreq(o.frequency, t, (i ? 1183 : 787) * r, t + dur, (i ? 1183 * 0.72 : 787 * 1.14) * r);
+    const og = nGain(v, i ? 0.1 : 0.14);
+    o.connect(og); og.connect(g);
+    startSrc(v, o, t, end);
+  }
+  return end;
+}
+
+/** Everything a body does on its way down, under the voice. */
+function deathBody(v, out, t, P, r) {
+  if (!P.body) return t;
+  const a = clickSeq(v, out, t + 0.14 / r, rndi(5, 8), 0.03 / r, 0.12 / r, 380 * r, 1400 * r, 0.34,
+    0.008 / r, 0.028 / r, 0.94);
+  const b = thud(v, out, t + rnd(0.3, 0.5) / r, 74 * r, 36 * r, 0.26 / r, 0.6, 0);
+  let c = t;
+  if (P.bell) c = bellStrike(v, out, t + 0.1 / r, P.bell * r, 2.2 / r, 6, 0.4, 0.3);
+  return Math.max(a, b, c);
+}
+
+/** The cue every death goes through. */
+function cry(v, t, r, key, level) {
+  const P = VOICES[key] || VOICES.gravebound_stalker;
+  const voice = P.veil
+    ? veilCry(v, v.out, t, P, r, level === undefined ? 0.62 : level)
+    : throat(v, v.out, t, P, r, level === undefined ? 0.62 : level);
+  return Math.max(voice, deathBody(v, v.out, t, P, r));
+}
+
+// The three names the game used before it knew who was dying. Every creature
+// has its own throat now; these remain as the fallbacks, so a sprite with no
+// voice of its own still dies out loud.
 function cueDeathShriek(v, t, r) {
-  const out = v.out;
-  const dur = 0.95 / r;
-  const rough = nGain(v, 0);
-  // A throat has a top end. Without this cap the granulated vox bus sits at
-  // 8-11kHz for most of a second, which is heard as a hiss, not a scream.
-  const throat = nBq(v, 'lowpass', 3400 * r, 0.9);
-  sweepFreq(throat.frequency, t, 3400 * r, t + dur, 1200 * r);
-  rough.connect(throat); throat.connect(out);
-  granulate(rough.gain, t, dur, 22, 0.62, 1, 1, 0.5);
-  const a = voxLayer(v, rough, t, 470 * r * rnd(0.92, 1.1), 545 * r, 395 * r, dur,
-    780 * r, 1900 * r, 2.6, 0.62, rnd(5.6, 7.4), rnd(16, 34), 0.55);
-  const b = noiseBurst(v, out, 'white', t, 0.09 / r, 2500 * r, 1100 * r, 2.2, 0.15, 'bandpass', 0.004);
-  const c = wetBurst(v, out, 'gristle', t + dur * 0.72, 0.22 / r, 1600 * r, 420 * r, 4, 0.3, 2.4, 16, 0);
-  return Math.max(a, b, c, dur + t);
+  return cry(v, t, r, 'lantern_wretch');
 }
 
 function cueDeathGurgle(v, t, r) {
-  const out = v.out;
-  const dur = 1.15 / r;
-  const modGate = nGain(v, 0);
-  const lp = nBq(v, 'lowpass', 880 * r, 1.6);
-  modGate.connect(lp); lp.connect(out);
-  granulate(modGate.gain, t, dur, 18, 0.12, 1, 1, 0.5);
-  const a = voxLayer(v, modGate, t, 96 * r * rnd(0.9, 1.12), 118 * r, 62 * r, dur,
-    530 * r, 1180 * r, 2.2, 0.42, rnd(3.2, 5.2), rnd(20, 46), 0.6);
-
-  // bubbles: stepped-frequency sine ring-modulating brown noise
-  const bub = nOsc(v, 'sine', 90 * r);
-  const bubAmt = nGain(v, 0.95);
-  const ring = nGain(v, 0);
-  const carrier = nNoise(v, 'brown', rnd(0.6, 1));
-  const bbp = nBq(v, 'bandpass', 420 * r, 2.4);
-  const bg = nGain(v, 0);
-  bub.connect(bubAmt); bubAmt.connect(ring.gain);
-  carrier.connect(bbp); bbp.connect(ring); ring.connect(bg); bg.connect(out);
-  const steps = 18;
-  for (let i = 0; i < steps; i++) {
-    bub.frequency.setValueAtTime(oq(rnd(42, 230) * r), t + (dur * i) / steps);
-  }
-  const b = granulate(bg.gain, t, dur, 16, 0.2, 1, 0.42, 0.6);
-  startSrc(v, bub, t, b);
-  startNoise(v, carrier, t, b);
-  return Math.max(a, b, t + dur);
+  return cry(v, t, r, 'gravebound_stalker');
 }
 
 function cueDeathCollapse(v, t, r) {
   const out = v.out;
+  const voice = cry(v, t, r, 'mire_bulwark');
   const a = clickSeq(v, out, t, rndi(9, 11), 0.03 / r, 0.11 / r, 380 * r, 1500 * r, 0.5, 0.008 / r, 0.03 / r, 0.94);
   const b = thud(v, out, t + 0.02 / r, 78 * r, 38 * r, 0.24 / r, 0.8, 0);
   const dust = nNoise(v, 'pink', rnd(0.8, 1.1));
@@ -957,7 +1300,7 @@ function cueDeathCollapse(v, t, r) {
   const d = envHit(rg.gain, t, 0.34, 0.02 / r, 0.62 / r);
   rum.connect(rlp); rlp.connect(rg); rg.connect(out);
   startNoise(v, rum, t, d);
-  return Math.max(a, b, c, d);
+  return Math.max(voice, a, b, c, d);
 }
 
 function cueSoulRise(v, t, r) {
@@ -1257,8 +1600,19 @@ function cueVictoryToll(v, t, r) {
 function cueDefeatWail(v, t, r) {
   const out = v.out;
   const dur = 2.4 / r;
-  const a = voxLayer(v, out, t, 240 * r * rnd(0.94, 1.06), 205 * r, 150 * r, dur,
-    480 * r, 1160 * r, 2.2, 0.3, rnd(4.2, 5.8), rnd(28, 52), 0.5);
+  // The last throat on the board, and it is yours. Long, low, and giving up:
+  // the same machine as a death cry with the roughness taken down, so it grieves
+  // rather than tears.
+  const a = throat(v, out, t, {
+    dur: 2.4, f0: 218, contour: [[0, 0.86], [0.12, 1.0], [0.55, 0.92], [1, 0.62]],
+    jitter: 0.018, open: 0.6, drive: 1.8,
+    rough: { hz: 54, depth: 0.68, wave: 'sine', drift: 0.7 },
+    sub: { ratio: 0.5, level: 0.3 },
+    formants: [[600, 110, 12], [1180, 150, 10], [2400, 300, 6], [3300, 420, 3]],
+    tract: 0.9, tilt: 3000,
+    noise: { level: 0.24, hp: 1100, kind: 'pink' },
+    env: [0.14, 0.28, 0.72, 0.28, 0.42],
+  }, r, 0.5);
   const choir = nGain(v, 0);
   const clp = nBq(v, 'lowpass', 1500 * r, 1.1);
   choir.connect(clp); clp.connect(out);
@@ -1330,7 +1684,7 @@ const CUES = {
   ui_back: { p: 2, g: 0.26, s: 0.10, f: cueUiBack },
   ui_deny: { p: 3, g: 0.34, s: 0.10, f: cueUiDeny },
 
-  piece_lift: { p: 4, g: 0.34, s: 0.16, f: cuePieceLift },
+  piece_lift: { p: 4, g: 0.42, s: 0.16, f: cuePieceLift },
   piece_place: { p: 4, g: 0.46, s: 0.18, f: cuePiecePlace },
   move_slide: { p: 4, g: 0.38, s: 0.20, f: cueMoveSlide },
   move_gallop: { p: 5, g: 0.46, s: 0.20, f: cueMoveGallop },
@@ -1343,11 +1697,11 @@ const CUES = {
   bone_crunch: { p: 7, g: 0.62, s: 0.18, f: cueBoneCrunch },
   blood_splat: { p: 6, g: 0.55, s: 0.20, f: cueBloodSplat },
   flesh_tear: { p: 7, g: 0.58, s: 0.20, f: cueFleshTear },
-  gore_burst: { p: 8, g: 0.72, s: 0.30, f: cueGoreBurst },
+  gore_burst: { p: 8, g: 0.55, s: 0.30, f: cueGoreBurst },
 
   death_shriek: { p: 9, g: 0.60, s: 0.34, f: cueDeathShriek },
   death_gurgle: { p: 9, g: 0.52, s: 0.28, f: cueDeathGurgle },
-  death_collapse: { p: 8, g: 0.58, s: 0.26, f: cueDeathCollapse },
+  death_collapse: { p: 8, g: 0.42, s: 0.26, f: cueDeathCollapse },
   soul_rise: { p: 8, g: 0.46, s: 0.46, f: cueSoulRise },
 
   check_toll: { p: 9, g: 0.58, s: 0.42, f: cueCheckToll },
@@ -1356,20 +1710,32 @@ const CUES = {
   promote_ritual: { p: 9, g: 0.56, s: 0.46, f: cuePromoteRitual },
 
   castle_stone: { p: 6, g: 0.58, s: 0.28, f: cueCastleStone },
-  enpassant_whisper: { p: 5, g: 0.30, s: 0.42, f: cueEnpassantWhisper },
+  enpassant_whisper: { p: 5, g: 0.95, s: 0.42, f: cueEnpassantWhisper },
   illegal_move: { p: 5, g: 0.40, s: 0.12, f: cueIllegalMove },
   hitstop_thud: { p: 8, g: 0.70, s: 0.10, f: cueHitstopThud },
 
   ember_crackle: { p: 2, g: 0.24, s: 0.18, f: cueEmberCrackle },
   wind_gust: { p: 2, g: 0.28, s: 0.34, f: cueWindGust },
   heartbeat: { p: 3, g: 0.50, s: 0.08, f: cueHeartbeat },
-  chain_rattle: { p: 3, g: 0.34, s: 0.26, f: cueChainRattle },
+  chain_rattle: { p: 3, g: 0.85, s: 0.26, f: cueChainRattle },
 
   victory_toll: { p: 10, g: 0.70, s: 0.50, f: cueVictoryToll },
   defeat_wail: { p: 10, g: 0.64, s: 0.46, f: cueDefeatWail },
   board_ignite: { p: 8, g: 0.66, s: 0.36, f: cueBoardIgnite },
   bone_settle: { p: 3, g: 0.34, s: 0.22, f: cueBoneSettle },
 };
+
+// One cue per throat: `death_<sprite>`. Registered from the voice table rather
+// than written out, so a creature cannot be given a body and a name and then
+// die with somebody else's voice.
+for (const key of Object.keys(VOICES)) {
+  CUES['death_' + key] = {
+    p: 9,
+    g: VOICES[key].veil ? 1.0 : VOICES[key].body ? 0.44 : 0.52,
+    s: VOICES[key].veil ? 0.5 : 0.34,
+    f: (v, t, r) => cry(v, t, r, key),
+  };
+}
 
 // ---------------------------------------------------------------------------
 // graph + voice pool
@@ -1653,6 +2019,7 @@ export const SFX = {
     activeVoices.length = 0;
     noiseCache.clear();
     curveCache.clear();
+    glottalCache.clear();          // PeriodicWaves belong to the context that made them
     warned.clear();
     convolver = wetTone = wetBus = dryBus = master = masterHP = comp = null;
     ctx = null;
@@ -1662,4 +2029,13 @@ export const SFX = {
   },
 
   get context() { return ctx; },
+
+  /** Everything the game makes, before the master fader. For the audio audit. */
+  get master() { return master; },
+
+  /** Voice profiles, for the audit and the audition bench. */
+  get voices() { return VOICES; },
+
+  /** Every cue this bank answers to. */
+  get cueNames() { return CUES; },
 };
