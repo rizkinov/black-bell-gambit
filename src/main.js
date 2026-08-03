@@ -64,6 +64,46 @@ const MAX_PIXEL_RATIO = touchDevice
   : { low: 1,   medium: 1.35, high: 1.7 };
 
 /**
+ * Behind a veil — the title, the guide, the Rites, any full-screen overlay —
+ * the board is blurred to mush under a scrim that is three-quarters opaque at
+ * its clearest. Nobody can read a pixel of it, but every frame we draw still
+ * invalidates the overlay's backdrop-filter and makes the compositor re-blur
+ * the whole screen. That paint, not any script, is what a click on a welcome
+ * button was waiting behind.
+ *
+ * So keep simulating at the normal rate — nothing should jump when the veil
+ * lifts — and draw only often enough that the ambience stays alive.
+ */
+const VEILED_HZ = 12;
+// A veiled draw and a button's own paint land in the same frame, and the draw
+// is what turns that frame into a full-screen re-blur. So the one moment not to
+// draw is the moment somebody presses something: stand aside for a beat, since
+// there is nothing behind the veil worth making a press wait for.
+const VEIL_QUIET = 0.25;          // seconds
+let veiled = false;
+let veilCarry = 0;
+let veilQuiet = 0;
+
+function setVeiled(on) {
+  veiled = on;
+  veilCarry = 1 / VEILED_HZ;      // draw the very next frame, whichever way it went
+  veilQuiet = 0;
+}
+
+function hushVeil() {
+  if (veiled) veilQuiet = VEIL_QUIET;
+}
+
+function veilAllowsDraw(raw) {
+  if (!veiled) return true;
+  if (veilQuiet > 0) { veilQuiet -= raw; return false; }
+  veilCarry += raw;
+  if (veilCarry < 1 / VEILED_HZ) return false;
+  veilCarry = 0;
+  return true;
+}
+
+/**
  * Adaptive quality (`optimize-threejs-games`): watch real frame time and shed
  * resolution before anything that matters, then earn it back when there is room.
  * Decorative fill goes first; gameplay readability is never touched.
@@ -86,6 +126,10 @@ function governPerformance(dtSeconds) {
   // sample it took and the governor stayed silent on exactly the hardware it
   // exists for. 0.25s is four frames a second: genuinely a hitch, not load.
   if (dtSeconds > 0.25) { perf.frames = 0; perf.accum = 0; return; }
+  // Veiled frames mostly skip the draw, so they say nothing about what the
+  // board costs. Sampling them would look like sudden headroom and hand back
+  // resolution the hardware has not earned.
+  if (veiled) { perf.frames = 0; perf.accum = 0; return; }
   perf.accum += dtSeconds * 1000;
   perf.frames++;
   if (perf.cooldown > 0) perf.cooldown -= dtSeconds;
@@ -197,6 +241,7 @@ async function init() {
       return on;
     },
     fullscreen: onFullscreen,
+    veil: setVeiled,
     welcomeDone: () => scheduleOpeningNudge(),
     cursorMove: moveCursor,
     cursorConfirm: confirmCursor,
@@ -252,6 +297,10 @@ async function init() {
   bindInput();
   bindFullscreen();
   bindViewport();
+  // Capture, so this lands before whatever the press is actually for.
+  for (const ev of ['pointerdown', 'keydown']) {
+    window.addEventListener(ev, hushVeil, { capture: true, passive: true });
+  }
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pagehide', () => {
     // Leaving mid-game concedes; otherwise the opponent waits on a ghost.
@@ -259,6 +308,19 @@ async function init() {
   });
 
   installReviewApi();
+
+  // Three compiles a material's program the first time something wearing it is
+  // drawn, so frame one pays for every program in the scene at once. The dead
+  // are already seated by now, which makes that frame the heaviest the game
+  // will ever draw — and it lands exactly as the title screen becomes
+  // clickable. Do it here instead, while the loading bar is still honest about
+  // waiting, and let the driver link them in parallel where it can.
+  hud.progress(0.97, 'lighting the shaders');
+  try {
+    await renderer.compileAsync(scene, camera);
+  } catch {
+    // Not worth failing a boot over: the first frame will compile them anyway.
+  }
 
   hud.progress(1, 'the bell is cracked but it will do');
   await new Promise((r) => setTimeout(r, 260));
@@ -1637,10 +1699,13 @@ function updateHover() {
 
 // setAnimationLoop passes (time, xrFrame) — never treat its arguments as a delta.
 function frame() {
-  stepFrame(Math.min(clock.getDelta(), 0.1));
+  const raw = Math.min(clock.getDelta(), 0.1);
+  // `frameStep` and `pump` deliberately bypass this: the review API and the
+  // tests drive frames by hand and must get a picture out of every one.
+  stepFrame(raw, veilAllowsDraw(raw));
 }
 
-function stepFrame(raw) {
+function stepFrame(raw, draw = true) {
   lastRaw = raw;
   governPerformance(raw);
 
@@ -1659,6 +1724,8 @@ function stepFrame(raw) {
   vfx.update(dt, camera);
   music.update(raw);
   updateHover();
+
+  if (!draw) return;
 
   if (window.VF && window.VF.usePost === false) {
     renderer.setRenderTarget(null);

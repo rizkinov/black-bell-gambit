@@ -45,8 +45,10 @@ export class HUD {
     this._bannerTimer = 0;
     this._whisperTimer = 0;
     this._cursor = '';
+    this._veiled = false;
     this._bind();
     this._buildCodex();
+    this._syncVeil();          // the title screen is a veil, and it is already up
   }
 
   // ── wiring ──────────────────────────────────────────────────────
@@ -306,11 +308,30 @@ export class HUD {
   }
 
   // ── overlays ────────────────────────────────────────────────────
-  open(id) { this.el[id]?.classList.add('open'); }
-  close(id) { this.el[id]?.classList.remove('open'); }
+  open(id) { this.el[id]?.classList.add('open'); this._syncVeil(); }
+  close(id) { this.el[id]?.classList.remove('open'); this._syncVeil(); }
   isOpen(id) { return !!this.el[id]?.classList.contains('open'); }
   get anyOverlayOpen() {
     return ['title', 'promo', 'over', 'codex', 'settings', 'guide', 'welcome'].some((k) => this.isOpen(k));
+  }
+
+  /**
+   * An overlay is a veil over the whole screen, and everything under it is
+   * expensive to keep painting: the HUD's four panels each blur their own
+   * backdrop, and the board repaints sixty times a second. Both sit inside the
+   * overlay's own backdrop-filter, so either one moving forces the compositor
+   * to re-blur the entire screen — which is why a click on a welcome button
+   * waited a quarter of a second for a paint with no script in it at all.
+   *
+   * Behind a veil none of that is visible. Say so once, on the way in and the
+   * way out, and let the HUD and the render loop each stand down.
+   */
+  _syncVeil() {
+    const on = this.anyOverlayOpen;
+    if (on === this._veiled) return;
+    this._veiled = on;
+    document.body.classList.toggle('veiled', on);
+    this.h.veil?.(on);
   }
 
   // ── boot ────────────────────────────────────────────────────────

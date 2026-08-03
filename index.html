@@ -150,6 +150,10 @@ button,.ui-btn{cursor:url('assets/cursors/pointer.png') 6 4, pointer}
   background:radial-gradient(ellipse at 50% 40%,rgba(20,8,6,.72),rgba(3,3,4,.96) 70%);
   backdrop-filter:blur(6px) saturate(.6)}
 .overlay.open{display:grid;animation:fadeIn .45s ease}
+/* A veil is up, so nothing in the HUD can be read through it — and every panel
+   in the HUD carries its own backdrop-filter. Left painted, the compositor was
+   blurring a blur, every frame, for something nobody can see. */
+body.veiled #hud{visibility:hidden}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 .sheet{--pad-x:34px;--pad-y:30px;width:min(760px,92vw);max-height:88vh;overflow:auto;padding:var(--pad-y) var(--pad-x);
   background:linear-gradient(180deg,rgba(16,13,12,.96),rgba(6,6,7,.98));
