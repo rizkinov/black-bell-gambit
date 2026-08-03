@@ -49,11 +49,18 @@ const MOVETIME = { 1: 220, 2: 480, 3: 900, 4: 1700, 5: 2800 };
  *
  * So on touch the tiers trade EFFECTS, not RESOLUTION. Sharpness is what a
  * player actually sees; a second bloom pass, a 2048 shadow map and 260 extra
- * embers are what they do not. 'medium' on a phone now means a nearly-native
- * buffer with the cheaper effect set behind it.
+ * embers are what they do not.
+ *
+ * The default tier renders at the device ratio EXACTLY, because anything short
+ * of it is resampled up to the physical pixels on the way to the glass, and
+ * that resample is itself the blur: 2.0 on a 3x screen is not "a bit softer",
+ * it is a 2.0 image stretched by half again. Only pr === devicePixelRatio is
+ * one-to-one. So on touch 'medium' is native pixels with the cheap effect set
+ * behind them, 'high' adds the expensive effects on top at the same
+ * resolution, and 'low' is the one tier that trades pixels back for frames.
  */
 const MAX_PIXEL_RATIO = touchDevice
-  ? { low: 1.4, medium: 2.0, high: 2.4 }
+  ? { low: 1.8, medium: 3.0, high: 3.0 }
   : { low: 1,   medium: 1.35, high: 1.7 };
 
 /**
@@ -91,8 +98,16 @@ function governPerformance(dtSeconds) {
 
   const cap = MAX_PIXEL_RATIO[settings.quality] ?? 1.7;
   let next = perf.scale;
-  if (avg > 19 && perf.scale > 0.7) next = Math.max(0.7, perf.scale - 0.15);
-  else if (avg < 12 && perf.scale < 1) next = Math.min(1, perf.scale + 0.15);
+  // A phone rendering at its native ratio will sit above 19ms almost by
+  // definition, and shedding resolution to chase 52fps would quietly undo the
+  // sharpness the tier was chosen for. This is turn-based chess: a steady 40 is
+  // worth more than a soft 60, so touch devices are judged far more leniently
+  // and keep a higher floor.
+  const shedAbove = touchDevice ? 26 : 19;      // ms — below ~38fps, or ~52 on desktop
+  const restoreBelow = touchDevice ? 17 : 12;
+  const floor = touchDevice ? 0.85 : 0.7;
+  if (avg > shedAbove && perf.scale > floor) next = Math.max(floor, perf.scale - 0.15);
+  else if (avg < restoreBelow && perf.scale < 1) next = Math.min(1, perf.scale + 0.15);
 
   if (next !== perf.scale) {
     perf.scale = next;
