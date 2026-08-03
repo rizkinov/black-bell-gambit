@@ -16,9 +16,18 @@ import {
 } from './data/manifest.js';
 
 // ── settings ──────────────────────────────────────────────────────
+/**
+ * A phone runs the same post chain as a desktop but on a fraction of the fill
+ * rate, and reports a device pixel ratio of 3 while it does it. Opening at
+ * `high` there means a stuttering first impression before the governor can
+ * claw it back, so start a tier down on anything driven by a finger. The
+ * player can raise it in Rites, and the governor still adapts either way.
+ */
+const touchDevice = typeof matchMedia === 'function' && matchMedia('(pointer:coarse)').matches;
+
 const settings = {
   gore: 2,
-  quality: 'high',
+  quality: touchDevice ? 'medium' : 'high',
   hints: true,
   shake: true,
   volume: 0.7,
@@ -48,7 +57,12 @@ function governPerformance(dtSeconds) {
   if (!perf.enabled || document.hidden) return;
   // A single very long frame is a stall — a tab switch, a shader compile, the
   // GC — not sustained load. Judging on those would drop quality for no reason.
-  if (dtSeconds > 0.05) { perf.frames = 0; perf.accum = 0; return; }
+  //
+  // The cut-off has to sit well above any frame rate we would want to rescue.
+  // At 0.05s it was 20fps, so a phone grinding along at 15fps discarded every
+  // sample it took and the governor stayed silent on exactly the hardware it
+  // exists for. 0.25s is four frames a second: genuinely a hitch, not load.
+  if (dtSeconds > 0.25) { perf.frames = 0; perf.accum = 0; return; }
   perf.accum += dtSeconds * 1000;
   perf.frames++;
   if (perf.cooldown > 0) perf.cooldown -= dtSeconds;
@@ -205,7 +219,7 @@ async function init() {
 
   bindInput();
   bindFullscreen();
-  window.addEventListener('resize', onResize);
+  bindViewport();
   document.addEventListener('visibilitychange', onVisibility);
   window.addEventListener('pagehide', () => {
     // Leaving mid-game concedes; otherwise the opponent waits on a ghost.
@@ -357,13 +371,18 @@ function buildRenderer() {
   const canvas = document.getElementById('stage');
   renderer = new THREE.WebGLRenderer({
     canvas,
-    antialias: true,
+    // No MSAA on the default framebuffer: the scene is drawn into the post
+    // chain's own targets, and all this context ever receives is the final
+    // full-screen composite. Multisampling that costs a second set of buffers
+    // and the resolve bandwidth to go with it, and antialiases nothing.
+    antialias: false,
     powerPreference: 'high-performance',
     stencil: false,
   });
   // A 2x buffer on a wide display is over 5 megapixels, and the post chain
   // touches every one of them several times. 1.7 is indistinguishable here.
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO.high));
+  // Honour the chosen tier rather than always opening at the ceiling.
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO[settings.quality] ?? 1.7));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1531,12 +1550,51 @@ function stepFrame(raw) {
   }
 }
 
+/**
+ * Wire up every event that can change the drawing surface.
+ *
+ * Mobile browsers fire `resize` continuously while the URL bar slides away, and
+ * each one rebuilds the whole post-processing chain's render targets. Coalesce
+ * them into one pass on the next frame.
+ *
+ * Rotation is the exception: iOS Safari fires `resize` for an orientation
+ * change *before* the new metrics are readable, so a coalesced pass would size
+ * the canvas to the old shape and leave it there until something else moved.
+ * Re-measure a couple of beats later to catch the settled value.
+ */
+let _resizePending = 0;
+function scheduleResize() {
+  if (_resizePending) return;
+  _resizePending = requestAnimationFrame(() => { _resizePending = 0; onResize(); });
+}
+
+function bindViewport() {
+  window.addEventListener('resize', scheduleResize);
+  window.addEventListener('orientationchange', () => {
+    scheduleResize();
+    setTimeout(onResize, 120);
+    setTimeout(onResize, 420);
+  });
+  // The visual viewport moves for the URL bar and the on-screen keyboard
+  // without a window resize; the canvas has to follow it.
+  window.visualViewport?.addEventListener('resize', scheduleResize);
+}
+
+let _lastW = 0, _lastH = 0, _lastPR = 0;
 function onResize() {
   const w = window.innerWidth, h = window.innerHeight;
+  const pr = renderer.getPixelRatio();
+  // The on-screen keyboard moves the visual viewport without changing the
+  // window, and iOS reports the same metrics several times during a rotation.
+  // Rebuilding the post chain's render targets for those costs a stutter and
+  // buys nothing.
+  if (w === _lastW && h === _lastH && pr === _lastPR) return;
+  _lastW = w; _lastH = h; _lastPR = pr;
+
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
-  post.setSize(w, h, renderer.getPixelRatio());
+  post.setSize(w, h, pr);
   // Widens the lens and pulls back when the viewport turns portrait, so the
   // outer files never fall off the sides. No-op on a landscape window.
   rig?.fitToAspect(w / h);

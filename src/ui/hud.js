@@ -112,7 +112,12 @@ export class HUD {
     window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
       const k = e.key.toLowerCase();
+      const typing = e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA');
       if (k === 'escape') {
+        // Escape is also how the browser leaves fullscreen. Throwing the Rites
+        // panel open on the way out would be a non-sequitur, so let that press
+        // belong to the exit and nothing else.
+        if (document.fullscreenElement || document.webkitFullscreenElement) return;
         if (this.isOpen('codex')) this.close('codex');
         else if (this.isOpen('settings')) this.close('settings');
         else if (this.isOpen('title') || this.isOpen('over') || this.isOpen('promo')) { /* modal owns it */ }
@@ -120,6 +125,11 @@ export class HUD {
         else this.open('settings');
         return;
       }
+      // Fullscreen is wanted most on the title screen, before play begins, so it
+      // is handled ahead of the overlay guards below — but never while the
+      // player is typing a name or a room code into one of them.
+      if (k === 'f' && !typing) { this.h.fullscreen?.(); return; }
+      if (typing) return;
       if (this.isOpen('title') || this.isOpen('over')) return;
       if (k === 'g') { this.isOpen('codex') ? this.close('codex') : this.open('codex'); }
       if (this.anyOverlayOpen) return;
@@ -141,7 +151,6 @@ export class HUD {
       if (k === 'h') this.h.hint?.();
       if (k === 'r') this.h.flip?.();
       if (k === 't') this.setTopDown(this.h.topDown?.());
-      if (k === 'f') this.h.fullscreen?.();
       if (k === 'm') this.h.toggleMute?.();
     });
   }
