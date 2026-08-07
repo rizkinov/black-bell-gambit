@@ -89,6 +89,8 @@ export class CameraRig {
     this._shake = 0;
     this._shakeSeed = Math.random() * 100;
     this._shakeVec = new THREE.Vector3();
+    this._shakeDir = new THREE.Vector3();
+    this._shakeBias = 0;
 
     this._drag = null;
     this._pinch = 0;
@@ -323,9 +325,18 @@ export class CameraRig {
     this._holdUntil = (this._clock || 0) + hold;
   }
 
-  shake(amount) {
+  /**
+   * @param {number} amount   trauma to add
+   * @param {THREE.Vector3} [dir]  world direction the blow travelled, if any
+   */
+  shake(amount, dir) {
     if (!this.shakeEnabled) return;
     this._shake = Math.min(1.6, this._shake + amount);
+    if (dir) {
+      this._shakeDir.set(dir.x, 0, dir.z);
+      if (this._shakeDir.lengthSq() > 1e-6) this._shakeDir.normalize();
+      this._shakeBias = Math.max(this._shakeBias, Math.min(1, amount * 1.4));
+    }
   }
 
   setShakeEnabled(on) {
@@ -353,7 +364,15 @@ export class CameraRig {
     _target.copy(this.center);
     if (this._focusWeight > 0.001) _target.lerp(this._focus, this._focusWeight * 0.6);
 
-    const dist = Math.max(3.5, this.dist - this._pushIn);
+    // The fit solve leaves only 6% of headroom (FIT_MARGIN), so an unbounded
+    // push walks the board's own corners off the frame — worst measured, a
+    // corner checkmate threw 20 of 64 square centres off for four seconds. So
+    // bound the PUSH — never the player. Flooring the distance outright is what
+    // the first version of this did, and it silently disabled pinch and wheel
+    // zoom below 10.53 units: the game telling the player they may not look
+    // closer, to solve a problem the game itself creates.
+    const pushFloor = Math.min(this.dist, this.fitDist * 0.94);
+    const dist = Math.max(3.5, pushFloor, this.dist - this._pushIn);
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     _v.set(
       Math.sin(this.yaw) * cp * dist,
@@ -363,14 +382,33 @@ export class CameraRig {
     this.camera.position.copy(_target).add(_v);
 
     this._shake = Math.max(0, this._shake - dt * 3.1);
+    this._shakeBias = Math.max(0, this._shakeBias - dt * 3.6);
     if (this._shake > 0.001) {
-      const s = this._shake * this._shake;
-      const t = this._clock * 47 + this._shakeSeed;
+      // Trauma-squared silenced the small end: of thirteen call sites, eight
+      // landed under a pixel at shipped framing — a footfall's 0.06 was a tenth
+      // of one. This curve keeps the heavy hits where they were and lifts the
+      // light ones into visibility.
+      const tr = this._shake;
+      const s = tr * (0.35 + 0.65 * tr);
+      // 47 put the top partial at 38Hz, past Nyquist on a 60Hz panel, so the
+      // same blow aliased differently on a laptop and on a 120Hz phone.
+      const t = this._clock * 34 + this._shakeSeed;
       this._shakeVec.set(
         (Math.sin(t * 1.7) + Math.sin(t * 3.9)) * 0.5,
         (Math.sin(t * 2.3) + Math.sin(t * 5.1)) * 0.5,
         (Math.sin(t * 1.1) + Math.sin(t * 4.3)) * 0.5,
-      ).multiplyScalar(s * 0.24);
+      );
+      // A blow has a direction. Lean the displacement along it rather than
+      // rattling the lens equally in every axis.
+      if (this._shakeBias > 0.001) {
+        this._shakeVec.lerp(this._shakeDir, this._shakeBias * 0.55);
+      }
+      // Shake is a SCREEN effect, so it has to be scaled by whatever the fit
+      // solve did to the framing: the same world offset is 45% as strong on a
+      // portrait phone, which is pulled back to 17.7 units.
+      const framing = (this.dist / 11.2)
+        * (Math.tan(this.camera.fov * Math.PI / 360) / Math.tan(this.baseFov * Math.PI / 360));
+      this._shakeVec.multiplyScalar(s * 0.24 * framing);
       this.camera.position.add(this._shakeVec);
       _target.add(this._shakeVec.multiplyScalar(0.35));
     }
