@@ -68,7 +68,23 @@ export const PULL_LENGTH = 0.07;
 
 /** Board units. Roster heights are multiplied by this to sit on a 1.0 tile. */
 export const PIECE_SCALE = 0.88;
-export const MAX_PIECE_WIDTH = 1.12;
+/**
+ * A body has to fit the square it stands on, in both directions.
+ *
+ * WIDTH was capped at 1.12, which is wider than a tile and therefore capped
+ * nothing that mattered. DEPTH was not capped at all, which is how the two
+ * hounds came to be 1.49 and 1.34 long on a 1.0 grid.
+ *
+ * Both numbers are as tight as they can be without changing what the roster
+ * looks like beside itself. Tighter still is possible and was measured: a width
+ * cap of 0.94 takes the last litre out of two rooks standing side by side, and
+ * costs the Bell Warden — the Tollveil king, and the largest thing in the game —
+ * eight per cent of its height, dropping it from the second tallest body on the
+ * board to the fourth. That is a change to what the creature IS, so it is not
+ * taken, and the residual is recorded in the audit instead of being hidden.
+ */
+export const MAX_PIECE_WIDTH = 1.00;
+export const MAX_PIECE_DEPTH = 1.25;
 const MAX_CORPSES = 22;
 
 /** How each piece crosses the causeway. Exported so the audit can judge cadence. */
@@ -306,9 +322,21 @@ export class PieceFactory {
 
     let h = def.height * PIECE_SCALE;
     let fresh = this._bake(def.sprite, h);
-    if (fresh.width > MAX_PIECE_WIDTH) {
-      // Too wide for its file — shrink until it fits, then rebake exactly.
-      h *= MAX_PIECE_WIDTH / fresh.width;
+    // A body has to fit the square it stands on, in BOTH directions.
+    //
+    // Only width was ever capped, and loosely. Nothing capped depth at all, so
+    // the two hounds are 1.49 and 1.34 long on a 1.0 grid and any two knights
+    // on the same file stand inside each other — measured at 3.1 litres of one
+    // body within the other, the largest overlap on the board. Shrinking to
+    // clear it completely would put a knight below pawn height, so the cap is
+    // set where it takes most of the intrusion out without changing what the
+    // roster looks like next to itself.
+    const shrink = Math.min(
+      MAX_PIECE_WIDTH / Math.max(MAX_PIECE_WIDTH, fresh.width),
+      MAX_PIECE_DEPTH / Math.max(MAX_PIECE_DEPTH, fresh.depth),
+    );
+    if (shrink < 0.999) {
+      h *= shrink;
       fresh.geometry.dispose();
       fresh = this._bake(def.sprite, h);
     }

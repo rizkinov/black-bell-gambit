@@ -26,6 +26,9 @@
  *   settle      how quickly it stops moving once it has stopped being moved
  *   look        how much, and how fast, its head follows what it is watching
  *   lead        which hand the weapon is in
+ *   armFlare    how far the arms hang from the body, in radians. Optional —
+ *               the default falls out of weight, since the heavy bodies are the
+ *               wide ones and cannot afford it.
  *
  * The numbers are read off the roster's own roles, not invented: a Bulwark and a
  * Boss stand wide and breathe slowly, a Skirmisher and a Controller are quick
@@ -35,6 +38,7 @@
 
 export const DEFAULT = {
   breath: 1, depth: 1, stance: 1, stride: 1, settle: 1, look: 1, lead: 'R',
+  armFlare: undefined, armForward: undefined,
 };
 
 export const TEMPERAMENT = {

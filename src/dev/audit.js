@@ -3,7 +3,8 @@ import { Animator, ARCH, strideAt } from '../gfx/anim.js';
 import { CREATURES, CREATURE_IDS } from '../gfx/characters/index.js';
 import { ROSTER, PIECE_ORDER, FACTIONS } from '../data/manifest.js';
 import { temperamentOf } from '../data/temperament.js';
-import { TIMING, GAIT, PIECE_SCALE, moveDuration, travelProfile } from '../gfx/pieces.js';
+import { voxelise, sharedLitres, skinTo, boneGroups, selfOverlap, selfBaseline } from './overlap.js';
+import { TIMING, GAIT, PIECE_SCALE, moveDuration, travelProfile, MAX_PIECE_WIDTH, MAX_PIECE_DEPTH } from '../gfx/pieces.js';
 
 /**
  * The quality audit.
@@ -147,6 +148,190 @@ function auditAnimation(rep) {
 
     rig.geometry.dispose();
   }
+}
+
+
+// ── A2. bodies inside each other ──────────────────────────────────
+
+/**
+ * Thresholds, in litres of shared surface.
+ *
+ * Calibrated against cases measured on this roster rather than chosen. The two
+ * hounds nose to nose on the same file share 2.4 L and it is plainly visible;
+ * a killer standing where its corpse lay shared 5-24 L and was the worst thing
+ * on the board. At the other end, a hand grazing a cloak hem is tens of
+ * millilitres and nobody will ever see it. So half a litre is the line where a
+ * player would point at the screen, and 0.15 is where it becomes worth knowing.
+ */
+const OVERLAP_MAJOR = 0.5;
+const OVERLAP_MINOR = 0.15;
+
+/**
+ * What each body already does to itself, measured on 2026-08-08, plus a third
+ * of headroom. This is a RATCHET, not a verdict: these numbers are dominated by
+ * authored contact and the point is that they must not grow. Lowering one after
+ * genuinely improving a pose is the intended way to use it.
+ */
+const SELF_CONTACT_CEILING = {
+  ashstrider: 2.6, bell_warden: 7.1, briar_hound: 2.3, cinder_seer: 4.9,
+  gravebound_stalker: 2.9, iron_penitent: 4.7, lantern_wretch: 3.1,
+  mire_bulwark: 11.1, oathward_knight: 5.1, rimefen_hound: 1.0,
+  sorcerer: 5.6, tollveil_wraith: 3.1,
+};
+
+/**
+ * Overlap that is known, measured, and NOT fixed — with the reason.
+ *
+ * These are recorded rather than silenced. Both are bodies genuinely larger than
+ * the square they stand on, and both were reduced as far as the spacing caps can
+ * go without shrinking a creature into a different creature:
+ *
+ *   the two hounds       3.10L -> 0.51L   they are dogs, and a dog is longer
+ *                                         than it is tall; clearing the rest
+ *                                         needs a knight shorter than a pawn
+ *   the two rooks        unfixed, ~1.8L   a tower shield beside a maul. Three
+ *                                         levers were measured and all cost
+ *                                         more than they buy: a width cap tight
+ *                                         enough to clear it drops the Bell
+ *                                         Warden from the second tallest body
+ *                                         to the fourth; carrying the props
+ *                                         forward instead of at the side moved
+ *                                         1.75L to 1.54L and created a NEW 0.76L
+ *                                         between the Penitent and the Warden;
+ *                                         and the flare is already at its floor.
+ *                                         What is left is the two props' own
+ *                                         geometry, which is art, not spacing.
+ *
+ * Raise one of these only with a measurement and a sentence saying why.
+ */
+const RESIDUAL = {
+  'briar_hound|rimefen_hound': 0.7,
+  'iron_penitent|mire_bulwark': 2.0,
+};
+
+/** The eight ways two occupied squares can sit next to each other. */
+const NEIGHBOURS = [
+  { name: 'ahead on the file', dx: 0, dz: -1 },
+  { name: 'behind on the file', dx: 0, dz: 1 },
+  { name: 'beside on the rank', dx: 1, dz: 0 },
+  { name: 'diagonal', dx: 1, dz: -1 },
+];
+
+function poseBody(b, state, phase, pos, yaw, time = 0.7) {
+  b.holder.position.set(pos[0], 0, pos[1]);
+  b.holder.rotation.y = yaw;
+  b.anim.reset();
+  b.anim.play(state, { fade: 0 });
+  b.anim.blend = 1;
+  b.anim.setPhase(phase);
+  for (let i = 0; i < 5; i++) b.anim.update(1 / 60, time, null);
+  b.holder.updateMatrixWorld(true);
+  b.mesh.updateMatrixWorld(true);
+  return voxelise(skinTo(b.mesh, b.rig.geometry, b.xyz), b.rig.geometry);
+}
+
+/**
+ * Two bodies standing on neighbouring squares, and one body inside itself.
+ *
+ * White faces -z and black +z, so a pair on the same file meet front to front
+ * and a pair of the same colour meet front to back. Both happen constantly.
+ */
+function auditOverlap(rep) {
+  const ids = CREATURE_IDS.filter((id) => ARCH_OF[id]);
+  const bodies = new Map();
+  for (const id of ids) {
+    const meta = ARCH_OF[id];
+    // Built the way PieceFactory builds them, cap and all. Measuring the raw
+    // builder would be measuring a creature the game never puts on the board.
+    let h = meta.height;
+    let rig = CREATURES[id]({ height: h });
+    const shrink = Math.min(
+      MAX_PIECE_WIDTH / Math.max(MAX_PIECE_WIDTH, rig.width),
+      MAX_PIECE_DEPTH / Math.max(MAX_PIECE_DEPTH, rig.depth),
+    );
+    if (shrink < 0.999) {
+      h *= shrink;
+      rig.geometry.dispose();
+      rig = CREATURES[id]({ height: h });
+    }
+    const mesh = new THREE.SkinnedMesh(rig.geometry, new THREE.MeshBasicMaterial());
+    mesh.add(rig.rootBone);
+    mesh.bind(rig.skeleton);
+    const holder = new THREE.Group();
+    holder.add(mesh);
+    const anim = new Animator(rig, {
+      archetype: meta.arch, weight: meta.weight, height: h, id: 7,
+      temperament: temperamentOf(id),
+    });
+    bodies.set(id, {
+      id, rig, mesh, holder, anim,
+      xyz: new Float64Array(rig.geometry.attributes.position.count * 3),
+      groups: boneGroups(rig.geometry, rig.skeleton),
+    });
+  }
+
+  // ── one body against itself ──
+  //
+  // Reported, and gated against getting worse, but NOT judged against an
+  // absolute line — because what this measures is surface CO-LOCATION, and for
+  // a single body most co-location is authored. A hand hangs at a hip; a cloak
+  // wraps the hips; a shield is held against a thigh. Subtracting the rest pose
+  // removes some of that and not nearly all of it, so an absolute threshold
+  // here would mostly be a list of creatures being held the way they were
+  // designed to be held.
+  //
+  // Between two SEPARATE bodies the same measurement is unambiguous, because
+  // two bodies on two squares have no business touching at all. That check is
+  // below and it does have a hard line.
+  for (const [id, b] of bodies) {
+    poseBody(b, 'idle', 0, [0, 0], 0);
+    const base = selfBaseline(b.mesh, b.rig.geometry, b.rig.skeleton, b.groups);
+    let worst = 0, at = '', pair = '';
+    for (const state of b.anim.available) {
+      for (const ph of [0, 0.25, 0.5, 0.75, 1]) {
+        poseBody(b, state, ph, [0, 0], 0);
+        const r = selfOverlap(b.mesh, b.rig.geometry, b.rig.skeleton, b.groups, base);
+        if (r.worst > worst) { worst = r.worst; at = `${state}@${ph}`; pair = r.worstPair; }
+      }
+    }
+    rep.note(`selfContact:${id}`, +worst.toFixed(2));
+    const ceiling = SELF_CONTACT_CEILING[id];
+    if (ceiling !== undefined && worst > ceiling) {
+      rep.major('overlap', 'self-contact-regressed',
+        `${id}: "${pair}" at ${at} reaches ${worst.toFixed(2)}L, past its recorded ${ceiling}`);
+    }
+  }
+
+  // ── two bodies on neighbouring squares ──
+  let worstPair = null;
+  for (const a of ids) {
+    for (const c of ids) {
+      for (const nb of NEIGHBOURS) {
+        const A = bodies.get(a), B = bodies.get(c);
+        if (A === B) continue;                       // one mesh cannot pose twice
+        const va = poseBody(A, ARCH_OF[a].idle && A.anim.states[ARCH_OF[a].idle] ? ARCH_OF[a].idle : 'idle', 0, [0, 0], Math.PI);
+        // facing: an enemy ahead faces back down the file, everything else is
+        // the same colour and faces the same way
+        const yawB = nb.dz === -1 ? 0 : Math.PI;
+        const vb = poseBody(B, ARCH_OF[c].idle && B.anim.states[ARCH_OF[c].idle] ? ARCH_OF[c].idle : 'idle', 0, [nb.dx, nb.dz], yawB);
+        const r = sharedLitres(va, vb);
+        if (r.litres > (worstPair ? worstPair.litres : 0)) {
+          worstPair = { litres: r.litres, a, c, how: nb.name };
+        }
+        const allowed = RESIDUAL[[a, c].sort().join('|')] || 0;
+        if (r.litres > Math.max(OVERLAP_MAJOR, allowed)) {
+          rep.major('overlap', 'bodies-intersect',
+            `${a} and ${c} ${nb.name}: ${r.litres.toFixed(2)}L of one inside the other`);
+        }
+      }
+    }
+  }
+  if (worstPair) {
+    rep.note('worstNeighbourOverlap',
+      `${worstPair.a}/${worstPair.c} ${worstPair.how} ${worstPair.litres.toFixed(2)}L`);
+  }
+
+  for (const [, b] of bodies) b.rig.geometry.dispose();
 }
 
 /**
@@ -547,6 +732,7 @@ export async function runAudit(VF, opts = {}) {
   try {
     auditAnimation(rep);
     auditFootSkate(rep);
+    if (opts.overlap !== false) auditOverlap(rep);
 
     if (VF) {
       auditScene(VF, rep);

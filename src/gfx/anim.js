@@ -188,9 +188,9 @@ class Pose {
  * is the first frame of every game and it is on the two widest bodies on the
  * roster, which is exactly where an arm has the most torso to sink into.
  */
-function armsAtRest(p, flare = 0.22, bend = 0.30) {
-  p.rot('shoulderL', 0.06, 0, flare);
-  p.rot('shoulderR', 0.06, 0, -flare);
+function armsAtRest(p, flare = 0.10, bend = 0.30, fwd = 0.06) {
+  p.rot('shoulderL', fwd, 0, flare);
+  p.rot('shoulderR', fwd, 0, -flare);
   p.rot('elbowL', bend, 0, 0.06);
   p.rot('elbowR', bend, 0, -0.06);
 }
@@ -269,7 +269,7 @@ const HUMANOID_STATES = {
     p.rot('head', -0.04 - glance * 0.05, drift * 0.10 + glance * 0.34 * gDir,
       -shift * 0.02 - weight * 0.02 * gDir);
 
-    armsAtRest(p, 0.20 + c.bulk * 0.14, 0.30);
+    armsAtRest(p, c.armFlare, 0.30, c.armForward);
     p.add('shoulderL', breath * 0.034 * c.breathDepth, 0, -Math.abs(shift) * 0.02);
     p.add('shoulderR', breath * 0.034 * c.breathDepth, 0, Math.abs(shift) * 0.02);
 
@@ -926,6 +926,21 @@ export class Animator {
       look: temper.look,
       // A caster holds still on purpose; a skirmisher cannot.
       settleLook: temper.look,
+      // How far the arms hang from the body.
+      //
+      // This used to scale UP with bulk, which is backwards: the heavy bodies
+      // are the wide ones, and on this roster the widest of them carry a tower
+      // shield and a maul that swing out with the shoulder. Measured across the
+      // roster, taking the flare from 0 to 0.34 moved the worst pair of
+      // neighbours from 1.6 to 5.3 litres of one body inside the other, and the
+      // whole of that came from the Bulwark and the Penitent. A slim body can
+      // hang its arms wide and reach nothing; a wide one cannot.
+      armFlare: temper.armFlare ?? Math.max(0.02, 0.26 - this.weight * 0.24),
+      // And how far in front of the body it carries them. A creature holding a
+      // tower shield or a maul cannot hang it at its side on a one-tile square
+      // without putting it in the next square; carried forward, the same prop
+      // occupies its own ground.
+      armForward: temper.armForward ?? 0.06,
       deathDir: 1,
       scratch: null,
     };
