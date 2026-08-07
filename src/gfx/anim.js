@@ -370,8 +370,11 @@ const HUMANOID_STATES = {
     p.rot('head', 0.06 * e, 0.30 * e * m, 0);      // eyes stay on the target
 
     // Weapon arm cocks back and up; the off arm counterbalances.
+    // The 0.42 + heavy*0.2 term reads as INWARD on the corrected convention, so
+    // the weapon arm rolled across the body as it cocked — dragging a maul or a
+    // shield through the hip it passed. It cocks OUT.
     p.rot('shoulder' + W, (-1.55 - heavy * 0.5) * e, 0.30 * e * m,
-      (-c.armFlare + (0.42 + heavy * 0.2) * e) * m);
+      (-c.armFlare - (0.42 + heavy * 0.2) * e) * m);
     p.rot('elbow' + W, (0.85 + heavy * 0.35) * e, 0, 0);
     // -0.62 rolled the off arm hard across the chest and, on a wide body, into
     // it: measured 0.097 from the centreline against a torso half-width near
@@ -404,7 +407,7 @@ const HUMANOID_STATES = {
     // +flare added the resting spread to the swing instead of preserving it,
     // which is how a forearm ended up inside a hip.
     p.rot('shoulder' + W, lerp(-1.55 - heavy * 0.5, 1.05, e), lerp(0.30, -0.34, e) * m,
-      (-c.armFlare + lerp(0.42, 0.16, e)) * m);
+      (-c.armFlare - lerp(0.42, 0.16, e)) * m);
     p.rot('elbow' + W, lerp(0.85 + heavy * 0.35, 0.10, e), 0, 0);
     // The off arm swung to -0.78 across the body, putting the elbow 0.042 from
     // the chest centreline — inside the torso, on the one frame hitstop stops
@@ -438,8 +441,11 @@ const HUMANOID_STATES = {
   hurt(p, ph, c) {
     const d = Math.exp(-ph * 4.2);
     const shake = Math.sin(ph * 46) * d;
-    p.rot('hips', -0.10 * d, shake * 0.06, shake * 0.05);
-    p.rot('spine', -0.34 * d, 0, 0.16 * d + shake * 0.05);
+    // The chest recoils over hips that stay put, so every degree of this walks
+    // the hip toward whatever the hands are holding beside it. The recoil still
+    // reads; it just stops short of the maul.
+    p.rot('hips', -0.14 * d, shake * 0.06, shake * 0.05);
+    p.rot('spine', -0.22 * d, 0, 0.16 * d + shake * 0.05);
     p.rot('chest', -0.24 * d, 0, 0.10 * d);
     p.rot('neck', -0.18 * d, 0, 0);
     p.rot('head', -0.40 * d, shake * 0.12, 0.22 * d);
@@ -449,8 +455,14 @@ const HUMANOID_STATES = {
     // roll outright throws away the resting flare, so two arms swinging forward
     // together meet at the centreline — and on a narrow body the two hands end
     // up inside each other.
-    p.rot('shoulderL', 0.62 * d, 0, c.armFlare - 0.07 * d);
-    p.rot('shoulderR', 0.58 * d, 0, -c.armFlare + 0.06 * d);
+    // A flinch is the body recoiling, not the arms reaching. 0.62 of forward
+    // swing carried whatever the hands hold — a maul, a shield — into the hip
+    // it swung past. The recoil below does the reading; the arms only follow.
+    // No inward term at all. Even 0.06 of it swung the Iron Penitent's maul
+    // across to the OPPOSITE hip. The arms simply stay where the body carries
+    // them and go along for the recoil.
+    p.rot('shoulderL', 0.20 * d, 0, c.armFlare);
+    p.rot('shoulderR', 0.19 * d, 0, -c.armFlare);
     p.rot('elbowL', 0.90 * d); p.rot('elbowR', 0.86 * d);
     p.rot('hipL', -0.16 * d); p.rot('hipR', -0.10 * d);
     p.rot('kneeL', 0.36 * d); p.rot('kneeR', 0.30 * d);
@@ -480,9 +492,9 @@ const HUMANOID_STATES = {
     // roll folded them across the pelvis on the way. A body that gives up drops
     // its arms. The corpse holds whatever this ends on, so it is the pose on
     // screen longest.
-    p.rot('shoulderL', 0.72 * buckle + 0.30 * fold + flail * 0.3, -0.25 * fold,
+    p.rot('shoulderL', 0.44 * buckle + 0.18 * fold + flail * 0.3, -0.25 * fold,
       c.armFlare + 0.10 * buckle + 0.04 * land);
-    p.rot('shoulderR', 0.66 * buckle + 0.28 * fold - flail * 0.3, 0.25 * fold,
+    p.rot('shoulderR', 0.40 * buckle + 0.17 * fold - flail * 0.3, 0.25 * fold,
       -c.armFlare - 0.09 * buckle - 0.03 * land);
     p.rot('elbowL', 0.95 * buckle + 0.65 * fold);
     p.rot('elbowR', 0.90 * buckle + 0.60 * fold);
@@ -514,8 +526,8 @@ const HUMANOID_STATES = {
     p.add('head', -0.40 * crouch, 0, 0);
     p.add('hipL', -0.95 * crouch); p.add('kneeL', 1.55 * crouch);
     p.add('hipR', -0.95 * crouch); p.add('kneeR', 1.55 * crouch);
-    p.add('shoulderL', 0.5 * crouch, 0, 0.20 * crouch);
-    p.add('shoulderR', 0.5 * crouch, 0, -0.20 * crouch);
+    p.add('shoulderL', 0.28 * crouch, 0, 0.20 * crouch);
+    p.add('shoulderR', 0.28 * crouch, 0, -0.20 * crouch);
     p.addPos('motion', 0, -0.55 * crouch * c.height, 0);
   },
 

@@ -1677,7 +1677,11 @@ async function presentKill(attacker, victim, move) {
     // turned to meet the attacker during the approach — so what has to clear is
     // the attacker's forward reach plus the victim's, not half of the sum of two
     // bounding boxes that are mostly tail on a hound and understate a Penitent.
-    range: Math.max(MELEE_RANGE, attacker.rig.front + victim.rig.front + 0.16),
+    // +0.24, not +0.16. `front` is the BIND extent, and a body swinging a maul
+    // reaches past it — the Iron Penitent, the deepest attacker on the roster,
+    // was driving 6.1 litres of itself into what it hit. Eight more centimetres
+    // of standoff costs the contact gap almost nothing and keeps a blow a blow.
+    range: Math.max(MELEE_RANGE, attacker.rig.front + victim.rig.front + 0.24),
     // The approach is a walk, so it gets the same per-footfall treatment.
     onStep: (leg) => {
       leg.foot.getWorldPosition(_w);

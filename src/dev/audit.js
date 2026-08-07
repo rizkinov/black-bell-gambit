@@ -173,16 +173,28 @@ const GARMENT = /cloak|veil/i;
  * Litres of a prop that may be inside the body carrying it, per creature.
  *
  * A RATCHET seeded from what the roster does today, with a little headroom.
- * The worst on the board came down from 8.94L to 2.34L over this pass by taking
- * the fold out of the death, hurt, guard, spawn and strike poses; what is left
- * is small fractions of large parts, and squeezing further flattens the poses.
+ * The worst on the board came down from 8.94L to 2.22L, and the Gravebound
+ * Stalker to nothing at all, by taking the fold out of the death, hurt, guard,
+ * spawn, windup and strike poses and by rolling the weapon arm OUT as it cocks
+ * rather than in. What is left is small fractions of large parts, and squeezing
+ * further flattens the poses rather than cleaning them.
+ *
+ * The Iron Penitent is the stubborn one and the reason is worth writing down:
+ * it carries a maul on a long haft, its weight pins its flare near the floor,
+ * and its flinch leans the chest back over hips that stay put — so the hip
+ * walks into a maul that has not moved. Easing the recoil is what helped.
+ * Widening its arms was measured too, and is worth recording as a warning: it
+ * had been a clear win against the OLD poses, and once those poses were fixed
+ * the same override made both the clip AND the body's width worse. Re-measure
+ * an override after changing what it compensates for.
+ *
  * Lower one of these after genuinely improving a pose — that is what it is for.
  */
 const SELF_CLIP_CEILING = {
-  ashstrider: 0.6, bell_warden: 1.7, briar_hound: 1.0, cinder_seer: 1.1,
-  gravebound_stalker: 0.4, iron_penitent: 2.7, lantern_wretch: 0.5,
-  mire_bulwark: 2.1, oathward_knight: 1.2, rimefen_hound: 0.6,
-  sorcerer: 2.7, tollveil_wraith: 0.6,
+  ashstrider: 0.40, bell_warden: 1.15, briar_hound: 0.90, cinder_seer: 0.85,
+  gravebound_stalker: 0.15, iron_penitent: 1.95, lantern_wretch: 0.15,
+  mire_bulwark: 1.40, oathward_knight: 1.15, rimefen_hound: 0.45,
+  sorcerer: 1.00, tollveil_wraith: 0.45,
 };
 
 /**
@@ -308,7 +320,7 @@ function auditSequencedOverlap(rep, bodies, poseBody) {
     if (KILL_RITE[ARCH_OF[ai].type] && KILL_RITE[ARCH_OF[ai].type].cast) continue;
     for (const [bi, B] of bodies) {
       if (A === B) continue;
-      const stand = Math.max(MELEE_RANGE, A.rig.front + B.rig.front + 0.16);
+      const stand = Math.max(MELEE_RANGE, A.rig.front + B.rig.front + 0.24);   // matches presentKill
       const gap = stand - LUNGE_LENGTH * (1 - Math.pow(1 - CONTACT_AT, 3));
       const va = poseBody(A, 'strike', CONTACT_AT, [0, 0], Math.PI);
       const vb = poseBody(B, 'hurt', 0.12, [0, -gap], 0);
