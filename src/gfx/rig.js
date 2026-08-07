@@ -401,6 +401,15 @@ export class RigBuilder {
       height: targetH,
       width: geo.boundingBox.max.x - geo.boundingBox.min.x,
       depth: geo.boundingBox.max.z - geo.boundingBox.min.z,
+      // How far the body reaches in FRONT of its own origin. A yaw of zero looks
+      // down +z, so this is the half that meets whatever it is walking at.
+      //
+      // Not the same as half the depth, and the difference goes both ways: the
+      // Iron Penitent reaches 0.414 forward against a half-depth of 0.309, and a
+      // hound's 0.747 half-depth is mostly the tail behind it. Anything spacing
+      // two bodies has to use this, not the box.
+      front: geo.boundingBox.max.z,
+      back: -geo.boundingBox.min.z,
       triangles: geo.index.count / 3,
     };
   }

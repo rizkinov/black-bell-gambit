@@ -1670,7 +1670,11 @@ async function presentKill(attacker, victim, move) {
     // statement about the average creature, and the roster is not average: two
     // hounds nose to nose need most of a tile and a wretch needs a third of one,
     // so a flat 0.82 left the deepest matchups meeting already inside each other.
-    range: Math.max(MELEE_RANGE, (attacker.rig.depth + victim.rig.depth) * 0.5 + 0.14),
+    // Front to front. Both bodies are facing each other by now — the defender
+    // turned to meet the attacker during the approach — so what has to clear is
+    // the attacker's forward reach plus the victim's, not half of the sum of two
+    // bounding boxes that are mostly tail on a hound and understate a Penitent.
+    range: Math.max(MELEE_RANGE, attacker.rig.front + victim.rig.front + 0.16),
     // The approach is a walk, so it gets the same per-footfall treatment.
     onStep: (leg) => {
       leg.foot.getWorldPosition(_w);
@@ -1702,11 +1706,19 @@ async function presentKill(attacker, victim, move) {
         from: 0.9, to: 1.5, color: 0x8d1c22,
       });
       // A swing is air moving; a working is something gathering. Both are the
-      // anticipation, and both are timed so the peak lands on the release.
+      // anticipation, and both are timed so the peak lands with the blow.
+      //
+      // Deliberately a little SHORT of it. The cue is scheduled on the audio
+      // clock the instant this runs, while contact arrives on a frame boundary
+      // some time later — up to a frame of quantisation, plus the bank's own
+      // 12ms scheduling lookahead. Those errors are all one-signed, so a
+      // crescendo asked for the exact interval always peaks after the hit. A
+      // swing that peaks fractionally early reads as the weapon arriving; one
+      // that peaks late reads as a second, wrong sound.
       SFX.play(cast ? 'promote_ritual' : 'capture_swing', {
         volume: cast ? 0.5 : 0.85,
         pan: panOf(_w),
-        dur: TIMING.windup + TIMING.strike * TIMING.contactAt,
+        dur: Math.max(0.12, TIMING.windup + TIMING.strike * TIMING.contactAt - 0.045),
         weight: attacker.def.weight,
         rate: cast ? 1.35 : 1,
       });

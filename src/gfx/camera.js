@@ -390,9 +390,15 @@ export class CameraRig {
       // light ones into visibility.
       const tr = this._shake;
       const s = tr * (0.35 + 0.65 * tr);
-      // 47 put the top partial at 38Hz, past Nyquist on a 60Hz panel, so the
-      // same blow aliased differently on a laptop and on a 120Hz phone.
-      const t = this._clock * 34 + this._shakeSeed;
+      // A shake cannot show a frequency the display cannot sample, and the
+      // fastest partial here is 5.1x the base rate. At a fixed base of 34 that
+      // put the top component at 27.6Hz — fine on a 120Hz phone, past Nyquist on
+      // the ~40fps the quality governor settles at on a slow one, where it folds
+      // down into a slow wobble that looks nothing like the same blow. So cap
+      // the base against the frame time actually being delivered: comfortably
+      // inside Nyquist, and free to run faster when the hardware can show it.
+      const rate = Math.min(34, 0.517 / Math.max(1 / 240, dt));
+      const t = this._clock * rate + this._shakeSeed;
       this._shakeVec.set(
         (Math.sin(t * 1.7) + Math.sin(t * 3.9)) * 0.5,
         (Math.sin(t * 2.3) + Math.sin(t * 5.1)) * 0.5,
