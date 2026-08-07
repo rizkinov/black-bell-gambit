@@ -19,6 +19,7 @@ const src = readFileSync(join(import.meta.dirname, '..', 'src', 'audio', 'sfx.js
 const GRIM_CUES = [
   'cueSoulRise', 'cueDeathShriek', 'cueDeathGurgle', 'cueDeathCollapse', 'cueBoneSettle',
   'cueCaptureSlash', 'cueCaptureCrush', 'cueCaptureBite', 'cueCaptureArcane',
+  'cueCaptureSwing',
   'cueBoneCrunch', 'cueBloodSplat', 'cueFleshTear', 'cueGoreBurst', 'cueHitstopThud',
   'cuePieceLift', 'cuePiecePlace', 'cueCheckToll', 'cueCheckmateBell',
 ];

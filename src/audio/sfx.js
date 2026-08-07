@@ -22,6 +22,7 @@ let initPromise = null;
 let readyFlag = false;
 
 let master = null;
+let limiter = null;
 let masterHP = null;
 let comp = null;
 let dryBus = null;
@@ -875,6 +876,48 @@ function cueMoveGallop(v, t, r) {
   }
   const d = noiseBurst(v, out, 'pink', t, 0.4 / r, 2600 * r, 900 * r, 1.2, 0.09, 'highpass', 0.05);
   return Math.max(end, d);
+}
+
+/**
+ * The swing, before the blow.
+ *
+ * Every capture cue in this bank began at the contact frame, so a kill was an
+ * impact with nothing arriving at it — 0.43s of authored windup went by in
+ * silence and then the body simply burst. This is the missing half: air moving
+ * around something heavy, rising into the hit and stopping dead on it.
+ *
+ * `dur` is how long there is before contact, so the crescendo peaks exactly on
+ * the frame the sequencer resolves the blow. The gesture is carried by
+ * AMPLITUDE and by the filter opening, never by rising pitch — a rising pitch
+ * on a grim cue reads as a cartoon, and tests/sfx.mjs polices it.
+ */
+function cueCaptureSwing(v, t, r, dur = 0.4, weight = 0.5) {
+  const out = v.out;
+  const end = t + dur;
+  // Air: a band of noise widening and loudening into the contact frame.
+  const n = nNoise(v, 'white', rnd(0.9, 1.1));
+  // Falling, not rising. The docstring above is the rule and the first version
+  // of this broke it: the band swept 300 -> 1500 Hz, a 4.5x upward gesture on
+  // the cue immediately before every kill, which is the sci-fi whoosh this bank
+  // exists not to make. Something heavy passing gets darker as it arrives.
+  const f = nBq(v, 'bandpass', 1500 - weight * 500, 0.9);
+  sweepFreq(f.frequency, t, 1500 - weight * 500, end, 320 + weight * 120);
+  const g = nGain(v, 0);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.10 + weight * 0.16, end - 0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, end + 0.05);
+  n.connect(f); f.connect(g); g.connect(out);
+  startSrc(v, n, t, end + 0.06);
+
+  // The mass behind it: a low body that only becomes audible near the end.
+  const o = nOsc(v, 'sine', (58 + weight * 26) * r);
+  const og = nGain(v, 0);
+  og.gain.setValueAtTime(0.0001, t + dur * 0.45);
+  og.gain.exponentialRampToValueAtTime(0.05 + weight * 0.10, end - 0.01);
+  og.gain.exponentialRampToValueAtTime(0.0001, end + 0.04);
+  o.connect(og); og.connect(out);
+  startSrc(v, o, t + dur * 0.45, end + 0.05);
+  return end + 0.06;
 }
 
 function cueCaptureSlash(v, t, r) {
@@ -1766,6 +1809,7 @@ const CUES = {
   move_gallop: { p: 5, g: 0.46, s: 0.20, f: cueMoveGallop },
 
   capture_slash: { p: 7, g: 0.62, s: 0.22, f: cueCaptureSlash },
+  capture_swing: { p: 5, g: 0.55, s: 0.16, f: (v, t, r, o) => cueCaptureSwing(v, t, r, (o && o.dur) || 0.4, (o && o.weight) || 0.5) },
   capture_crush: { p: 7, g: 0.68, s: 0.24, f: cueCaptureCrush },
   capture_bite: { p: 7, g: 0.62, s: 0.22, f: cueCaptureBite },
   capture_arcane: { p: 7, g: 0.56, s: 0.34, f: cueCaptureArcane },
@@ -1790,7 +1834,9 @@ const CUES = {
   illegal_move: { p: 5, g: 0.40, s: 0.12, f: cueIllegalMove },
   hitstop_thud: { p: 8, g: 0.70, s: 0.10, f: cueHitstopThud },
 
-  ember_crackle: { p: 2, g: 0.24, s: 0.18, f: cueEmberCrackle },
+  // 0.24 measured at peak 0.022 against the 0.028 room-tone floor — audible as
+  // nothing at all. Room tone still has to be heard to be room tone.
+  ember_crackle: { p: 2, g: 0.34, s: 0.18, f: cueEmberCrackle },
   wind_gust: { p: 2, g: 0.28, s: 0.34, f: cueWindGust },
   heartbeat: { p: 3, g: 0.50, s: 0.08, f: cueHeartbeat },
   chain_rattle: { p: 3, g: 0.85, s: 0.26, f: cueChainRattle },
@@ -1818,13 +1864,29 @@ for (const key of Object.keys(VOICES)) {
 // ---------------------------------------------------------------------------
 
 function buildGraph() {
+  // A brick wall, last in the chain. Its only job is to catch the peaks so the
+  // compressor in front of it does not have to, which is what lets that one be
+  // gentle.
+  limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -1.5;
+  limiter.knee.value = 0;
+  limiter.ratio.value = 20;
+  limiter.attack.value = 0.001;
+  limiter.release.value = 0.06;
+  limiter.connect(ctx.destination);
+
+  // Glue, not control. At -14 / 6:1 / 180ms this measured 8.0 dB of gain
+  // reduction on an ordinary capture and took 900ms to let go — and the death
+  // cry starts 130ms into that, so the most expensive asset in the game was the
+  // one thing the mix was pumping. The module's own docstring calls healthy
+  // "near 0, dips a few dB on a story beat"; now it can be.
   comp = ctx.createDynamicsCompressor();
-  comp.threshold.value = -14;
-  comp.knee.value = 8;
-  comp.ratio.value = 6;
-  comp.attack.value = 0.004;
-  comp.release.value = 0.18;
-  comp.connect(ctx.destination);
+  comp.threshold.value = -11;
+  comp.knee.value = 6;
+  comp.ratio.value = 3;
+  comp.attack.value = 0.006;
+  comp.release.value = 0.10;
+  comp.connect(limiter);
 
   masterHP = ctx.createBiquadFilter();
   masterHP.type = 'highpass';
@@ -1867,7 +1929,9 @@ function makeSlot() {
     pan.pan.value = 0;
     gain.connect(pan);
     pan.connect(dryBus);
-    pan.connect(send);
+    // Pre-pan. A room's tail is diffuse: taken after the panner, a hard-left
+    // footstep would drag the whole causeway's reverb to the left with it.
+    gain.connect(send);
   } else {
     gain.connect(dryBus);
     gain.connect(send);
@@ -2043,7 +2107,10 @@ export const SFX = {
     activeVoices.push(v);
     let end;
     try {
-      end = cue.f(v, t, rate);
+      // `o` reaches the cue as well, so a cue that needs to be shaped by the
+      // moment it is played in — a swing whose crescendo has to peak on the
+      // contact frame — can read the caller's own numbers.
+      end = cue.f(v, t, rate, o);
     } catch (err) {
       warnOnce('play:' + name, '[sfx] cue "' + name + '" failed: ' + (err && err.message ? err.message : err));
       releaseVoice(v);
@@ -2087,6 +2154,7 @@ export const SFX = {
       if (master) master.disconnect();
       if (masterHP) masterHP.disconnect();
       if (comp) comp.disconnect();
+      if (limiter) limiter.disconnect();
       if (typeof ctx.close === 'function') {
         try { ctx.close(); } catch (e) { /* already closed */ }
       }
@@ -2097,7 +2165,7 @@ export const SFX = {
     curveCache.clear();
     glottalCache.clear();          // PeriodicWaves belong to the context that made them
     warned.clear();
-    convolver = wetTone = wetBus = dryBus = master = masterHP = comp = null;
+    convolver = wetTone = wetBus = dryBus = master = masterHP = comp = limiter = null;
     ctx = null;
     initPromise = null;
     readyFlag = false;
@@ -2115,6 +2183,9 @@ export const SFX = {
    * properly sits near 0 and dips a few dB on a story beat.
    */
   get compression() { return comp ? comp.reduction : 0; },
+
+  /** How hard the brick wall is working. Anything here is a peak that got away. */
+  get limiting() { return limiter ? limiter.reduction : 0; },
 
   /** Voice profiles, for the audit and the audition bench. */
   get voices() { return VOICES; },
