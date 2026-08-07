@@ -210,6 +210,23 @@ function quadLimb(p, upper, mid, endBone, ph, amp, bend) {
   if (endBone) p.rot(endBone, -swing * amp * 0.4, 0, 0);
 }
 
+/**
+ * An idle break: every so often, a body does something other than breathe.
+ *
+ * Returns 0 almost always, and rises to 1 for about a second at intervals that
+ * never line up between two bodies. Without it an idle is three sines and a
+ * creature is a metronome — the single clearest tell that nothing on the board
+ * is alive rather than looping.
+ *
+ * Deterministic in `seed`, so the same piece breaks at the same moments every
+ * time and the review page can be trusted; the period is irrational per body so
+ * two of them never fall into step.
+ */
+function idleBreak(t, seed, every) {
+  const p = (t / every + hash(seed) * 7.13) % 1;
+  return p < 0.22 ? bell(p / 0.22) : 0;
+}
+
 // ── state library ─────────────────────────────────────────────────
 // Every evaluator writes an ABSOLUTE pose. Additive layers come later.
 
@@ -227,21 +244,31 @@ const HUMANOID_STATES = {
     const drift = Math.sin(t * 0.41 + c.seed * 2.1);
     const shift = Math.sin(t * 0.27 + c.seed);      // slow weight transfer
 
-    p.rot('hips', 0.01, drift * 0.05, shift * 0.035);
-    p.rot('spine', 0.02 + breath * 0.034 * c.breathDepth, -drift * 0.04, -shift * 0.02);
-    p.rot('chest', -0.03 + breath * 0.042 * c.breathDepth, -drift * 0.03, 0);
-    p.rot('neck', 0.02 - breath * 0.022 * c.breathDepth, drift * 0.06, 0);
-    p.rot('head', -0.04, drift * 0.10, -shift * 0.02);
+    // Two breaks on different clocks: a slow look about, and a quicker settle of
+    // the weight from one leg to the other. Neither is large; both are the
+    // difference between a body waiting and a body looping.
+    const glance = idleBreak(t, c.seed + 1, 9.4) * c.settleLook;
+    const weight = idleBreak(t, c.seed + 2, 6.1);
+    const gDir = hash(c.seed * 5.3) < 0.5 ? -1 : 1;
+
+    p.rot('hips', 0.01, drift * 0.05 + glance * 0.05 * gDir, shift * 0.035 + weight * 0.045 * gDir);
+    p.rot('spine', 0.02 + breath * 0.034 * c.breathDepth, -drift * 0.04 + glance * 0.06 * gDir,
+      -shift * 0.02 - weight * 0.03 * gDir);
+    p.rot('chest', -0.03 + breath * 0.042 * c.breathDepth, -drift * 0.03 + glance * 0.08 * gDir, 0);
+    p.rot('neck', 0.02 - breath * 0.022 * c.breathDepth, drift * 0.06 + glance * 0.16 * gDir, 0);
+    // The head leads the turn and arrives first, the way a look actually works.
+    p.rot('head', -0.04 - glance * 0.05, drift * 0.10 + glance * 0.34 * gDir,
+      -shift * 0.02 - weight * 0.02 * gDir);
 
     armsAtRest(p, 0.20 + c.bulk * 0.14, 0.30);
     p.add('shoulderL', breath * 0.034 * c.breathDepth, 0, -Math.abs(shift) * 0.02);
     p.add('shoulderR', breath * 0.034 * c.breathDepth, 0, Math.abs(shift) * 0.02);
 
     // knees never lock; the weighted leg straightens
-    p.rot('hipL', -0.02 + shift * 0.05, 0, shift * 0.02);
-    p.rot('hipR', -0.02 - shift * 0.05, 0, shift * 0.02);
-    p.rot('kneeL', 0.10 - shift * 0.05);
-    p.rot('kneeR', 0.10 + shift * 0.05);
+    p.rot('hipL', -0.02 + shift * 0.05 + weight * 0.05 * gDir, 0, shift * 0.02);
+    p.rot('hipR', -0.02 - shift * 0.05 - weight * 0.05 * gDir, 0, shift * 0.02);
+    p.rot('kneeL', 0.10 - shift * 0.05 - weight * 0.07 * gDir);
+    p.rot('kneeR', 0.10 + shift * 0.05 + weight * 0.07 * gDir);
     p.rot('footL', -0.05); p.rot('footR', -0.05);
 
     p.pos('motion', 0, breath * 0.013 * c.breathDepth * c.height, 0);
@@ -876,6 +903,8 @@ export class Animator {
       off: temper.lead === 'L' ? 'R' : 'L',
       mirror: temper.lead === 'L' ? -1 : 1,
       look: temper.look,
+      // A caster holds still on purpose; a skirmisher cannot.
+      settleLook: temper.look,
       deathDir: 1,
       scratch: null,
     };

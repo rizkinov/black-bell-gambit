@@ -399,7 +399,20 @@ function wetBurst(v, out, kind, t, dur, f0, f1, q, peak, drive, steps, ringHz) {
   return e;
 }
 
+/**
+ * The low body of an impact — the layer that carries mass.
+ *
+ * Every fundamental passed in here was a fixed number, and `thud` is under the
+ * most-repeated cues in the game: a footfall, a piece being set down, a bone
+ * breaking, and the hitstop on every single capture. Over a thirty-capture game
+ * that is the identical sine, dozens of times. A few per cent of jitter on the
+ * fundamental and on the decay is not a random layer — it is the difference
+ * between one recording and a thing happening twice.
+ */
 function thud(v, out, t, f0, f1, dur, peak, clickHz) {
+  const j = rnd(0.94, 1.07);
+  f0 *= j; f1 *= j;
+  dur *= rnd(0.93, 1.09);
   const o = nOsc(v, 'sine', f0);
   sweep(o.frequency, t, oq(f0), t + dur * 0.7, oq(f1));
   const g = nGain(v, 0);
@@ -1592,8 +1605,12 @@ function cueHitstopThud(v, t, r) {
   const out = v.out;
   const sh = nShape(v, 'sat', 1.5);
   sh.connect(out);
-  const o = nOsc(v, 'sine', 70 * r);
-  sweep(o.frequency, t, oq(70 * r), t + 0.22 / r, oq(31 * r));
+  // Jittered here as well as in thud(): this one is hand-rolled, and at a flat
+  // 70Hz with no call site passing a rate it was the same sub on every capture,
+  // every leap landing and every knight's touchdown.
+  const f0 = 70 * r * rnd(0.93, 1.08);
+  const o = nOsc(v, 'sine', f0);
+  sweep(o.frequency, t, oq(f0), t + rnd(0.19, 0.25) / r, oq(f0 * 0.44));
   const g = nGain(v, 0);
   const a = envHit(g.gain, t, 1, 0.003, 0.24 / r);
   o.connect(g); g.connect(sh);
