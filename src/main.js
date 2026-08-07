@@ -4,7 +4,7 @@ import { SFX } from './audio/sfx.js';
 import { MusicDirector } from './audio/music.js';
 import { PostFX } from './gfx/postfx.js';
 import { Arena, tileToWorld, TILE } from './gfx/board.js';
-import { PieceFactory, TIMING } from './gfx/pieces.js';
+import { PieceFactory, TIMING, MELEE_RANGE } from './gfx/pieces.js';
 import { VFX } from './gfx/vfx.js';
 import { CameraRig } from './gfx/camera.js';
 import { HUD } from './ui/hud.js';
@@ -214,6 +214,8 @@ const state = {
   autopilot: false,
   cursor: -1,
   usingKeyboard: false,
+  /** The king currently braced against a check, so the brace can be dropped. */
+  guarding: null,
   /** Versus session, or null when playing the choir. */
   vs: null,
 };
@@ -232,7 +234,6 @@ const clock = {
     const now = performance.now() / 1000;
     const d = now - this._last;
     this._last = now;
-    this.elapsedTime += d;
     return d;
   },
 };
@@ -242,6 +243,33 @@ const lastPointer = { x: 0, y: 0 };
 const _w = new THREE.Vector3();
 const _w2 = new THREE.Vector3();
 const _dir = new THREE.Vector3();
+const _pan = new THREE.Vector3();
+
+/**
+ * Where a world point sits across the stereo field, from where the player is
+ * actually looking.
+ *
+ * Every voice slot has had a StereoPanner and `play()` has accepted `{pan}`
+ * since the bank was written, and not one of the forty-odd call sites ever
+ * passed one — an eight-by-eight board under an orbiting camera came out of the
+ * middle of the head. Taken from the projected position rather than from world
+ * X, so it stays correct when the board is turned around.
+ *
+ * Capped well inside hard-panned: a footfall on the a-file should sit to the
+ * left, not arrive in one ear.
+ */
+const PAN_LIMIT = 0.62;
+/**
+ * Widen before clamping. The board only occupies the middle of a wide window and
+ * the far rank is foreshortened into a narrow band, so raw projected X put a
+ * kill on the a-file at 0.18 — technically to the left, inaudibly so. This puts
+ * the back corners near 0.45 and the near corners on the stop.
+ */
+const PAN_SPREAD = 1.7;
+function panOf(worldPos) {
+  _pan.copy(worldPos).project(camera);
+  return Math.max(-PAN_LIMIT, Math.min(PAN_LIMIT, _pan.x * PAN_SPREAD * PAN_LIMIT));
+}
 
 // ── boot ──────────────────────────────────────────────────────────
 init().catch((err) => {
@@ -600,6 +628,7 @@ function squareAt(worldPos) {
 }
 
 function rebuildRigs() {
+  state.guarding = null;
   factory.clear();
   state.rigs.clear();
   for (let i = 0; i < 64; i++) {
@@ -1437,32 +1466,39 @@ async function presentTravel(mover, move) {
   await mover.moveTo(move.to, {
     // a leap has two beats that matter: leaving the stone, and hitting it
     onLaunch: () => {
-      SFX.play('move_gallop', { volume: 0.95, rate: 0.94 + Math.random() * 0.14 });
+      SFX.play('move_gallop', { volume: 0.95, rate: 0.94 + Math.random() * 0.14, pan: panOf(mover.root.position) });
       vfx.dust(mover.root.position, 1.0);
       rig.shake(0.10);
     },
     onLand: () => {
-      SFX.play('piece_place', { volume: 1, rate: 0.78 + Math.random() * 0.12 });
-      SFX.play('hitstop_thud', { volume: 0.5, delay: 0.01 });
       worldOfSquare(move.to, _w);
+      SFX.play('piece_place', { volume: 1, rate: 0.78 + Math.random() * 0.12, pan: panOf(_w) });
+      SFX.play('hitstop_thud', { volume: 0.5, delay: 0.01, pan: panOf(_w) });
       vfx.dust(_w, 1.7);
       vfx.shockwave(_w, { color: mover.faction.ember, from: 0.18, to: 1.1, duration: 0.34 });
       rig.shake(0.26);
     },
-    onStep: () => {
+    // One per foot that actually meets stone, at the foot that met it — not at
+    // the body, whose two feet are most of a tile apart on a heavy creature.
+    // These now arrive several times a move rather than twice, so each one is
+    // quieter; the shake that used to ride along was a fifth of a pixel and is
+    // gone.
+    onStep: (leg) => {
+      leg.foot.getWorldPosition(_w);
       SFX.play(style === ROOK ? 'castle_stone' : 'move_slide', {
-        volume: gaitVolume(mover) * 0.8,
+        volume: gaitVolume(mover) * 0.62,
         rate: 0.9 + Math.random() * 0.25,
+        pan: panOf(_w),
       });
-      if (mover.def.weight > 0.8) {
-        vfx.dust(mover.root.position, 0.5);
-        rig.shake(0.06);
-      }
+      if (mover.def.weight > 0.8) vfx.dust(_w, 0.42);
     },
   });
 
   if (!leaps) {
-    SFX.play('piece_place', { volume: gaitVolume(mover), rate: 0.9 + Math.random() * 0.2 });
+    SFX.play('piece_place', {
+      volume: gaitVolume(mover), rate: 0.9 + Math.random() * 0.2,
+      pan: panOf(worldOfSquare(move.to, _w)),
+    });
     vfx.dust(worldOfSquare(move.to), 0.5 + mover.def.weight);
     if (mover.def.weight > 0.8) rig.shake(0.12);
   }
@@ -1474,22 +1510,81 @@ async function presentKill(attacker, victim, move) {
   const faction = victim.faction;
 
   arena.setTileState(victim.square, 0, 0, 1, 0);
-  vfx.plate('enemy-attack-telegraph', worldOfSquare(victim.square, _w).setY(0.16), {
-    flat: true, duration: TIMING.windup + TIMING.strike, from: 0.9, to: 1.5, color: 0x8d1c22,
-  });
   SFX.play('piece_lift', { volume: 0.8, rate: 0.85 });
   SFX.play('chain_rattle', { volume: 0.5, delay: 0.06 });
 
+  // Recognition. The defender turns to meet whatever is walking at it, and
+  // keeps its head on it — the whole approach used to happen behind its back.
+  victim.facePoint(attacker.root.position);
+  victim.watch(attacker.root.position);
+
   let deathDone = Promise.resolve();
+  // Resolves the moment the body is down far enough to step over, which is well
+  // before it has finished settling. Waiting for the whole collapse left the
+  // killer standing to attention for 656ms of measured dead air.
+  let bodyDown;
+  const collapsed = new Promise((r) => { bodyDown = r; });
 
   const strikeDone = attacker.strike(victim.square, {
+    // How close is close enough, for THESE two bodies. A single constant is a
+    // statement about the average creature, and the roster is not average: two
+    // hounds nose to nose need most of a tile and a wretch needs a third of one,
+    // so a flat 0.82 left the deepest matchups meeting already inside each other.
+    range: Math.max(MELEE_RANGE, (attacker.rig.depth + victim.rig.depth) * 0.5 + 0.14),
+    // The approach is a walk, so it gets the same per-footfall treatment.
+    onStep: (leg) => {
+      leg.foot.getWorldPosition(_w);
+      SFX.play('move_slide', {
+        volume: gaitVolume(attacker) * 0.55, rate: 0.9 + Math.random() * 0.25, pan: panOf(_w),
+      });
+      if (attacker.def.weight > 0.8) vfx.dust(_w, 0.4);
+    },
+    // A leaping body emits no footfalls, so without these a hound bounded at its
+    // victim in complete silence — the one beat this pass had made worse. Same
+    // shapes presentTravel uses for the identical motion, a little quieter,
+    // because this one ends in a kill rather than in a piece being set down.
+    onLaunch: () => {
+      SFX.play('move_gallop', { volume: 0.8, rate: 0.94 + Math.random() * 0.14, pan: panOf(attacker.root.position) });
+      vfx.dust(attacker.root.position, 0.9);
+      rig.shake(0.09);
+    },
+    onLand: () => {
+      SFX.play('piece_place', { volume: 0.8, rate: 0.78 + Math.random() * 0.12, pan: panOf(attacker.root.position) });
+      vfx.dust(attacker.root.position, 1.3);
+      rig.shake(0.2);
+    },
+    // Closed to melee: NOW the blow is coming. The telegraph used to fire at the
+    // top of the whole sequence, which on a long capture meant it had come and
+    // gone before the attacker had finished crossing the board.
+    onClose: () => {
+      vfx.plate('enemy-attack-telegraph', worldOfSquare(victim.square, _w).setY(0.16), {
+        flat: true, duration: TIMING.windup + TIMING.strike * TIMING.contactAt,
+        from: 0.9, to: 1.5, color: 0x8d1c22,
+      });
+      // The swing. Its crescendo is told exactly how long it has, so the peak
+      // lands on the frame the blow resolves rather than near it.
+      SFX.play('capture_swing', {
+        volume: 0.85,
+        pan: panOf(_w),
+        dur: TIMING.windup + TIMING.strike * TIMING.contactAt,
+        weight: attacker.def.weight,
+      });
+      // Open the hole before the blow rather than after it, so the impact drops
+      // into space instead of onto a wall of score.
+      music.duck(0.34, TIMING.windup + 1.5);
+      // Hold the killer's facing through the collapse. It used to be released
+      // the instant `recover` ended and turn away while the body was still
+      // falling, because an idle body rewrites its facing from a value assigned
+      // once at spawn.
+      attacker.facePoint(worldOfSquare(victim.square, _w2));
+    },
     onContact: () => {
       // ── authoritative contact: exactly once, here ──────────────
       worldOfSquare(victim.square, _w).setY(victim.def.height * 0.52);
       _dir.copy(_w).sub(attacker.root.position).setY(0).normalize();
 
       hitstop(TIMING.hitstop * (0.7 + rite.shake));
-      rig.shake(rite.shake * 1.35);
+      rig.shake(rite.shake * 1.35, _dir);
       rig.focusOn(_w, { weight: 0.55, push: 1.9, hold: 1.1 });
       // 0.34 rather than 0.55: at the old strength a heavy piece washed well
       // over half the screen arterial red for a third of a second, which on a
@@ -1501,14 +1596,15 @@ async function presentKill(attacker, victim, move) {
       vfx.butcher(_w, _dir, faction, rite.blood);
       arena.stainTile(victim.square, 0.8 + rite.blood * 0.7, faction.blood, Math.random());
 
-      SFX.play(rite.sfx, { volume: 1 });
-      SFX.play('hitstop_thud', { volume: 0.9 });
+      const pan = panOf(_w);
+      SFX.play(rite.sfx, { volume: 1, pan });
+      SFX.play('hitstop_thud', { volume: 0.9, pan: pan * 0.5 });
       // Two wet layers, spread out. Stacking four inside 110ms built a bright
       // plateau that read as one long hiss instead of a body coming apart.
       if (settings.gore > 0) {
-        SFX.play('bone_crunch', { volume: 0.85, delay: 0.04, rate: 0.85 + Math.random() * 0.3 });
+        SFX.play('bone_crunch', { volume: 0.85, delay: 0.04, rate: 0.85 + Math.random() * 0.3, pan });
         SFX.play(settings.gore === 2 ? 'gore_burst' : 'blood_splat',
-          { volume: 0.62, delay: 0.16, rate: 0.9 + Math.random() * 0.2 });
+          { volume: 0.62, delay: 0.16, rate: 0.9 + Math.random() * 0.2, pan });
       }
 
       // screen-space smear where it happened
@@ -1516,29 +1612,56 @@ async function presentKill(attacker, victim, move) {
       hud.splat(_w2.x, _w2.y, rite.blood);
       hud.deathCry(victim.def.sprite);
 
-      music.duck(0.45, 1.6);
+      // Deeper than the 0.34 the windup already opened. Setting 0.45 here RAISED
+      // the score by 2.4 dB on the exact frame of the blow — the hole opened for
+      // the impact closed on the impact, and stayed closed over the death cry.
+      music.duck(0.24, 1.9);
 
       // Every creature has its own throat. The rate stays near 1: a voice is
       // built around its own formants, and shifting it far is a chipmunk.
       SFX.play('death_' + victim.def.sprite, {
-        volume: 0.9, delay: 0.13, rate: 0.94 + Math.random() * 0.12,
+        volume: 0.9, delay: 0.13, rate: 0.94 + Math.random() * 0.12, pan: pan * 0.7,
       });
 
-      deathDone = victim.die({
-        dir: (Math.random() - 0.5) * 2,
+      // Which way the body goes, taken from the blow that put it there rather
+      // than from a coin. `_dir` runs attacker -> victim, projected onto the
+      // victim's own right-hand side.
+      //
+      // On its own that is degenerate now: the victim turns to FACE its killer
+      // during the approach, so the blow arrives down its centre line and the
+      // lateral component is zero by construction — every body fell the same
+      // way. So a head-on blow instead picks its side from the victim's id,
+      // which is varied across the board, repeatable for a given piece, and
+      // still not a coin toss.
+      const f = victim._facing;
+      const lateral = _dir.x * Math.cos(f) - _dir.z * Math.sin(f);
+      // Hashed, not id parity: ids are handed out in board order, so parity made
+      // every neighbouring piece fall the opposite way to the one beside it,
+      // which is its own visible pattern.
+      const h = Math.sin(victim.id * 127.1) * 43758.5453;
+      const fall = Math.abs(lateral) > 0.2 ? lateral
+        : (h - Math.floor(h) < 0.5 ? -0.55 : 0.55);
+
+      // A short beat of being hit before the body gives up. TIMING.hurt, the
+      // three authored `hurt` poses and PieceRig.flinch all existed and none of
+      // them had ever run on a kill: the body went from struck to collapsing on
+      // the same frame. Kept brief — this is a flinch, not a stagger.
+      deathDone = victim.flinch(1, 0.16).then(() => victim.die({
+        dir: fall,
         keepBody: settings.gore > 0,
         onCollapsed: () => {
-          SFX.play('bone_settle', { volume: 0.7, rate: 0.9 + Math.random() * 0.2 });
+          bodyDown();
+          SFX.play('bone_settle', { volume: 0.7, rate: 0.9 + Math.random() * 0.2, pan });
           vfx.goreChunks(victim.root.position, _dir, 0.6 * rite.blood);
           arena.stainTile(victim.square, 0.5, faction.blood, Math.random());
           rig.shake(0.18);
         },
         onGone: () => {
-          SFX.play('soul_rise', { volume: 0.7 });
           worldOfSquare(victim.square, _w).setY(0.3);
+          SFX.play('soul_rise', { volume: 0.7, pan: panOf(_w) });
           vfx.soulRise(_w, faction.rimLight, 1);
         },
-      });
+      }));
 
       // ledger
       const loser = victim.side;
@@ -1553,26 +1676,33 @@ async function presentKill(attacker, victim, move) {
   });
 
   await strikeDone;
+  // Step over the body while the last of it is still settling, rather than
+  // after. The two motions belong to the same moment and reading them in
+  // sequence is what made every capture feel padded at the end.
+  await Promise.race([collapsed, deathDone]);
+  const claim = attacker.moveTo(move.to, {
+    onStep: (leg) => {
+      leg.foot.getWorldPosition(_w);
+      SFX.play('move_slide', { volume: 0.42, rate: 0.98 + Math.random() * 0.16, pan: panOf(_w) });
+    },
+  });
   await deathDone;
   factory.retire(victim, { keepBody: settings.gore > 0 });
   arena.setTileState(victim.square, 0, 0, 0, 0);
-
-  // claim the square
-  await attacker.moveTo(move.to, {
-    onStep: () => SFX.play('move_slide', { volume: 0.5, rate: 1.05 }),
-  });
-  SFX.play('piece_place', { volume: gaitVolume(attacker) });
+  await claim;
+  SFX.play('piece_place', { volume: gaitVolume(attacker), pan: panOf(worldOfSquare(move.to, _w)) });
   vfx.dust(worldOfSquare(move.to), 0.7);
+  attacker.holdFacing();   // stop it snapping back to the way it faced at spawn
 }
 
 async function presentCastle(rookRig, rookTo) {
   SFX.play('castle_stone', { volume: 0.95 });
   rig.shake(0.16);
   await rookRig.moveTo(rookTo, {
-    onStep: () => vfx.dust(rookRig.root.position, 0.8),
+    onStep: (leg) => { leg.foot.getWorldPosition(_w); vfx.dust(_w, 0.55); },
   });
   vfx.dust(worldOfSquare(rookTo), 1.2);
-  SFX.play('piece_place', { volume: 0.9, rate: 0.8 });
+  SFX.play('piece_place', { volume: 0.9, rate: 0.8, pan: panOf(worldOfSquare(rookTo, _w)) });
   hud.whisper('the walls close around the crown', 2);
 }
 
@@ -1616,7 +1746,7 @@ async function presentAftermath(move) {
         : 'their crown is struck',
       4.0,
     );
-    SFX.play('check_toll', { volume: 1 });
+    SFX.play('check_toll', { volume: 1, pan: panOf(worldOfSquare(Chess.kingSquare(g, defender), _w)) });
     music.duck(0.5, 1.8);
     arena.setTileState(Chess.kingSquare(g, defender), 0, 0, 1, 0);
     if (k) {
@@ -1624,10 +1754,24 @@ async function presentAftermath(move) {
       worldOfSquare(k.square, _w).setY(k.def.height * 0.6);
       vfx.plate('targeting-marks', _w, { duration: 0.7, from: 0.8, to: 2.2, color: 0xd41f2c });
       rig.shake(0.3);
+      // Check is the most gameplay-critical event in chess and used to get 1.6
+      // pixels of shake and no framing at all. Lean on the answered crown.
+      rig.focusOn(_w, { weight: 0.42, push: 1.1, hold: 1.3 });
       post.pulseBlood(0.3);
-      await k.flinch(1);
+      // Struck, then braced. `guard` is authored for all three archetypes and
+      // required by the audit, and had never been played once — a checked king
+      // flinched as though it had been hit and then went back to standing about.
+      // The brace is what says the crown is still answering for itself.
+      await k.flinch(0.8, 0.22);
+      k.guard(true);
+      state.guarding = k;
     }
     hud.banner('CHECK', defender === state.playerSide ? 'your crown is answered for' : 'their crown is answered for', 1.5);
+  } else if (state.guarding) {
+    // Check answered: drop the brace. The king may have moved, been rebuilt by a
+    // restart, or (in a lost position) already be dead, so this has to be safe.
+    if (state.guarding.alive && !state.guarding.dead) state.guarding.guard(false);
+    state.guarding = null;
   }
 }
 
@@ -1955,9 +2099,16 @@ function stepFrame(raw, draw = true) {
     hitstopTimer -= raw;
     timeScale = 0.06;
   } else {
-    timeScale += (1 - timeScale) * Math.min(1, raw * 12);
+    timeScale += (1 - timeScale) * (1 - Math.exp(-12 * raw));
   }
   const dt = raw * timeScale;
+  // The scene clock advances HERE, by the scaled delta, for two reasons. It used
+  // to advance inside getDelta(), which only frame() calls — so every frame
+  // driven by VF.pump or VF.frameStep rendered a perfectly static board, and any
+  // review of idle motion was a review of nothing. And advancing by `dt` rather
+  // than wall time means hitstop actually stops the world: bystanders used to go
+  // on breathing at full speed through a freeze that exists to sell an impact.
+  clock.elapsedTime += dt;
   const t = clock.elapsedTime;
 
   rig.update(raw);

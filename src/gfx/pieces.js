@@ -2,7 +2,7 @@ import * as THREE from '../../vendor/three.module.js';
 import { tileToWorld, LAYER } from './board.js';
 import { createCreatureMaterial, createCreatureDepthMaterial } from './rig.js';
 import { CREATURES } from './characters/index.js';
-import { Animator, ARCH } from './anim.js';
+import { Animator, ARCH, CONTACT_AT } from './anim.js';
 import { FACTIONS, pieceDef, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING } from '../data/manifest.js';
 
 /**
@@ -12,7 +12,7 @@ import { FACTIONS, pieceDef, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING } from '../
 export const TIMING = {
   windup:   0.34,
   strike:   0.20,
-  contactAt: 0.46,   // fraction of the active window where contact resolves
+  contactAt: CONTACT_AT,   // owned by anim.js: the pose decides when contact is
   recover:  0.34,
   hurt:     0.30,
   hitstop:  0.085,
@@ -47,6 +47,16 @@ const BADGE_PX = { frac: 0.038, min: 24, max: 44 };
 /** The quad size the framing was authored around, on a normal desktop window. */
 const BADGE_BASE = 0.27;
 
+/**
+ * How close a body comes before it swings, in board units.
+ *
+ * Near enough that the weapon arrives on the other body, far enough that the
+ * two are not standing inside each other — 0.70 was inside the forward mesh
+ * extent of the deepest creatures on the roster, so the heaviest matchups met
+ * already interpenetrating. The lunge covers most of what is left.
+ */
+export const MELEE_RANGE = 0.82;
+
 /** Board units. Roster heights are multiplied by this to sit on a 1.0 tile. */
 export const PIECE_SCALE = 0.88;
 export const MAX_PIECE_WIDTH = 1.12;
@@ -65,6 +75,37 @@ export const GAIT = {
 const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+
+/**
+ * How long a body takes to cross `dist` at its authored speed.
+ *
+ * The old form capped every move at 1.35s flat, which is fine for a pawn and a
+ * lie for a queen: seven tiles in 1.35s is 5.2 units a second, four times the
+ * speed the roster actually authored for her, and the legs had to strobe to
+ * cover it. The cap now grows with distance, so a long move stays brisk without
+ * asking the body to sprint — a seven-tile crossing takes 2.1s rather than 1.35.
+ */
+export function moveDuration(dist, speed) {
+  return Math.max(0.34, Math.min(Math.max(1.35, dist * 0.30), dist / speed));
+}
+
+/**
+ * Distance covered at normalised time `k` under a trapezoidal speed profile:
+ * accelerate for `r`, hold, decelerate for `r`. The ramps are smoothstepped, so
+ * acceleration is continuous and the body has something to lean against.
+ *
+ * easeInOutCubic — what this replaces — peaks at exactly three times its own
+ * average speed and spends most of the move barely moving at either end. Since
+ * the gait advances on distance, that is what made a walk pile all its steps
+ * into the middle of the move and freeze at both ends.
+ */
+function travelProfile(k, dur) {
+  const r = Math.min(0.5, Math.max(0.12, 0.22 / Math.max(0.01, dur)));
+  const V = 1 / (1 - r);
+  if (k < r) { const u = k / r; return V * r * (u * u * u - 0.5 * u * u * u * u); }
+  if (k > 1 - r) { const w = (1 - k) / r; return 1 - V * r * (w * w * w - 0.5 * w * w * w * w); }
+  return V * (r * 0.5 + (k - r));
+}
 const shortAngle = (a) => {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
@@ -501,6 +542,21 @@ export class PieceRig {
     );
   }
 
+  /**
+   * Turn to face a world point and STAY facing it.
+   *
+   * lookAtSquare alone cannot do this: an idle body rewrites _targetFacing from
+   * _baseFacing every frame, and _baseFacing is written exactly once, at spawn.
+   * That is why a victim was physically incapable of turning toward its killer.
+   */
+  facePoint(worldPos) {
+    this._targetFacing = Math.atan2(
+      worldPos.x - this.root.position.x,
+      worldPos.z - this.root.position.z,
+    );
+    this._baseFacing = this._targetFacing;
+  }
+
   /** Keep the head aimed at a world point until cleared. */
   watch(worldPos) {
     this._lookTarget = worldPos ? _v2.copy(worldPos).clone() : null;
@@ -518,7 +574,7 @@ export class PieceRig {
     this._from.copy(this.root.position);
     tileToWorld(square, this._to);
     const dist = this._from.distanceTo(this._to);
-    const dur = Math.min(1.35, Math.max(0.34, dist / g.speed));
+    const dur = moveDuration(dist, g.speed);
     this.square = square;
     this._basePos.copy(this._to);
     this.lookAtSquare(square);
@@ -534,7 +590,41 @@ export class PieceRig {
     });
   }
 
+  /**
+   * Cross the ground between here and the victim, stopping a weapon's length
+   * short. Does NOT claim the square — the body is only closing to melee.
+   *
+   * Without this the lunge was a FRACTION of the move distance, so the standoff
+   * scaled with how far away the victim was: measured, a pawn taking diagonally
+   * resolved contact across 0.64 units of empty air and a queen six squares out
+   * across 3.46. Every capture past adjacency was a mime.
+   */
+  approach(square, standoff = MELEE_RANGE, opts = {}) {
+    tileToWorld(square, _v1);
+    this._from.copy(this.root.position);
+    const d = this._from.distanceTo(_v1);
+    if (d <= standoff + 0.04) return Promise.resolve();
+
+    this._to.copy(this._from).lerp(_v1, (d - standoff) / d);
+    this._basePos.copy(this._to);
+    this.lookAtSquare(square);
+    const dist = this._from.distanceTo(this._to);
+    const leaping = this._gait.leap > 0.4;
+    this.animator.play(leaping ? 'leap' : 'walk', { fade: leaping ? 0.06 : 0.14 });
+    // A charge, not a stroll: closing on something it intends to kill, a body
+    // covers the ground faster than it crosses an empty square.
+    return this._begin('move', moveDuration(dist, this._gait.speed * 1.3), {
+      dist,
+      onStep: opts.onStep || null,
+      onLaunch: opts.onLaunch || null,
+      onLand: opts.onLand || null,
+      leap: this._gait.leap,
+    });
+  }
+
   async strike(targetSquare, opts = {}) {
+    if (opts.close !== false) await this.approach(targetSquare, opts.range ?? MELEE_RANGE, opts);
+    if (opts.onClose) opts.onClose();
     this.lookAtSquare(targetSquare);
     tileToWorld(targetSquare, this._to);
     this._from.copy(this.root.position);
@@ -555,12 +645,15 @@ export class PieceRig {
     this.watch(null);
   }
 
-  flinch(amount = 1) {
+  flinch(amount = 1, dur = TIMING.hurt) {
     this.hitFlash = 1;
     this.animator.flash(amount);
     this.animator.play('hurt', { fade: 0.06 });
-    return this._begin('hurt', TIMING.hurt, { amount });
+    return this._begin('hurt', dur, { amount });
   }
+
+  /** Keep whatever way the body is pointing now as its resting facing. */
+  holdFacing() { this._baseFacing = this._targetFacing = this._facing; }
 
   /** Brace. Used by a king that has been answered for. */
   guard(on) {
@@ -601,9 +694,13 @@ export class PieceRig {
 
     this.hitFlash = Math.max(0, this.hitFlash - dt * 6.5);
     u.uHit.value = this.hitFlash;
-    u.uSelect.value += ((this.selected ? 1 : 0) - u.uSelect.value) * Math.min(1, dt * 10);
+    u.uSelect.value += ((this.selected ? 1 : 0) - u.uSelect.value) * (1 - Math.exp(-10 * dt));
 
     const a = this._anim;
+    // Held across _finish(), which nulls this._anim on the last frame of a move
+    // — and the drain below runs after it, so the final plant of every single
+    // move was being thrown away.
+    const onStep = a && a.onStep;
     if (a) {
       a.t += dt;
       const k = clamp01(a.t / a.dur);
@@ -619,13 +716,13 @@ export class PieceRig {
       }
       if (a.t >= a.dur) this._finish();
     } else if (!this.dead) {
-      this.root.position.lerp(this._basePos, Math.min(1, dt * 10));
+      this.root.position.lerp(this._basePos, 1 - Math.exp(-10 * dt));
       this._targetFacing = this._baseFacing;
     }
 
     // Turn the body. Fast enough to read, slow enough to look deliberate.
     const df = shortAngle(this._targetFacing - this._facing);
-    this._facing += df * Math.min(1, dt * 8);
+    this._facing += df * (1 - Math.exp(-8 * dt));
     this.root.rotation.y = this._facing;
 
     // Badge: orbit it around the base so the body never hides it, and keep the
@@ -672,7 +769,18 @@ export class PieceRig {
       this._aimHead(_v1, 0.45);
     }
 
+    this.animator.facing = this._facing;
     this.animator.update(dt, t, this.root.position);
+
+    // Drain the frame's plants. This is the whole reason footsteps now line up:
+    // the old path fired a fixed two sounds at fractions of the move's DURATION,
+    // while the legs planted on gait-phase boundaries advanced by DISTANCE — so
+    // a two-tile pawn took seven steps and was heard to take two, neither of
+    // them where a foot met stone.
+    const ff = this.animator.footfalls;
+    if (ff.length && onStep) {
+      for (let i = 0; i < ff.length; i++) onStep(ff[i]);
+    }
   }
 
   _aimHead(worldPos, gain = 1) {
@@ -713,14 +821,10 @@ export class PieceRig {
         if (a.onLand) a.onLand();
       }
     } else {
-      this.root.position.lerpVectors(this._from, this._to, easeInOutCubic(k));
+      this.root.position.lerpVectors(this._from, this._to, travelProfile(k, a.dur));
       this.root.position.y = 0;
-      if (a.onStep && a.steps) {
-        for (let s = 1; s <= a.steps; s++) {
-          const at = (s - 0.5) / a.steps;
-          if (!a.fired[s] && k >= at) { a.fired[s] = 1; a.onStep(s); }
-        }
-      }
+      // Footfalls are no longer fired from here. They come from the animator,
+      // at the phase the solver actually plants a foot — see _drainFootfalls.
     }
     if (k >= 1) {
       this.root.position.copy(this._to);
@@ -814,5 +918,11 @@ export class PieceRig {
     this.blobMat.dispose();
     this.badgeMat.dispose();
     this.mesh.geometry.dispose();
+    // Every body is baked with its own skeleton, and three.js gives every
+    // skeleton its own bone DataTexture. Disposing a material does not touch the
+    // textures hanging off it, so each rebuild of the board stranded exactly one
+    // texture per piece — measured at 32 a rebuild, climbing past the audit's own
+    // resident-texture ceiling after a dozen new games.
+    this.rig.skeleton?.dispose?.();
   }
 }

@@ -33,6 +33,92 @@ const win = (ph, a, b) => bell(smooth(clamp01((ph - a) / (b - a))));
 /** A beat that rises inside [a,b] and stays. */
 const ramp = (ph, a, b) => smooth(clamp01((ph - a) / (b - a)));
 
+/**
+ * Stride warping.
+ *
+ * A body that has to cross the causeway quickly takes LONGER steps; it does not
+ * take more of them. Without this, distance-driven gait has only one way to
+ * cover ground faster, which is to spin the legs — and the duration cap on a
+ * slider move asks it to cover seven tiles in about two seconds.
+ *
+ * So pick the cadence first, from speed, and let the stride fall out of it.
+ * The floor is an amble, the ceiling is a run; a resting human walks near one
+ * cycle a second, which is the reference the audit already names.
+ */
+const CADENCE_REST = 0.85;
+const CADENCE_GAIN = 0.22;
+const CADENCE_MAX = 1.75;
+/** How far the step may stretch past the rig's own measured one, for reach. */
+const STRIDE_STRETCH = { min: 0.75, max: 2.0 };
+
+/**
+ * The step a body takes at a given speed, given the step its rig measures at
+ * rest. Exported so the audit judges the same number the game walks on.
+ */
+export function strideAt(base, speed, maxScale = STRIDE_STRETCH.max) {
+  const cadence = clamp(CADENCE_REST + speed * CADENCE_GAIN, CADENCE_REST, CADENCE_MAX);
+  const want = speed > 0.05 ? speed / cadence : base;
+  return base * clamp(want / base, STRIDE_STRETCH.min, maxScale);
+}
+
+
+/**
+ * Fraction of the move that has to elapse before the blow lands.
+ *
+ * Lives here, not in the TIMING table, because the POSE is what has to be at
+ * full extension when the sequencer resolves the hit — pieces.js imports this
+ * for TIMING.contactAt so the two can never drift apart. They used to: the pose
+ * reached full reach at phase 0.80 while contact fired at 0.46, so every cue,
+ * every hitstop and every camera push landed with the arm 27 degrees short.
+ */
+export const CONTACT_AT = 0.46;
+
+/**
+ * How far through its swing a strike is at phase `ph`. Full reach exactly at
+ * contact, a little past it on the follow-through, then giving back — so
+ * `recover` inherits a pose that is already moving instead of a dead stop.
+ */
+const STRIKE_PEAK = 0.62;
+function strikeCurve(ph) {
+  // Full reach lands just PAST contact, not on it. Peaking exactly at contact
+  // sounds right and is wrong: easeOut is flat at its own end, so the weapon
+  // arrived at the blow with zero angular velocity — stationary on the one frame
+  // it is supposed to be fastest. A body follows through THROUGH what it hits,
+  // so at contact the swing is 93% extended and still travelling.
+  if (ph <= STRIKE_PEAK) return easeOut(ph / STRIKE_PEAK);
+  return 1 - 0.16 * smooth((ph - STRIKE_PEAK) / (1 - STRIKE_PEAK));
+}
+
+/**
+ * Did a wrapping 0..1 phase pass `x` going forwards between `a` and `b`?
+ *
+ * A wrap has to be a real wrap, not merely any decrease. Treating every b < a as
+ * one meant a phase that had not moved at all — or had moved backwards by a
+ * rounding error — reported a crossing, and on a stalled frame that fires a
+ * footstep for every leg, every frame.
+ */
+function crossedUp(a, b, x) {
+  return b < a - 0.5 ? (a < x || b >= x) : (a < x && b >= x);
+}
+
+/**
+ * A breath, not a sine. In and out are not the same gesture: the draw is quick
+ * and the release is long, and a symmetric sine reads as a machine idling.
+ * Returns -1..1 with the same amplitude a sine would have.
+ */
+function breathe(t) {
+  const u = (t / TAU) % 1;
+  const p = u < 0 ? u + 1 : u;
+  // Both halves are written to run 0..1 and are mapped together, so the curve
+  // meets itself at the wrap. Mapping only the release — the obvious way to
+  // write this — leaves it ending at -1 and restarting at 0, a snap once per
+  // breath that is too small for the audit's discontinuity gate to catch.
+  const shape = p < 0.38
+    ? Math.sin((p / 0.38) * Math.PI * 0.5)
+    : Math.cos(((p - 0.38) / 0.62) * Math.PI * 0.5);
+  return shape * 2 - 1;
+}
+
 /** Deterministic per-creature noise so no two bodies breathe together. */
 function hash(n) {
   const x = Math.sin(n * 127.1) * 43758.5453;
@@ -128,20 +214,27 @@ function quadLimb(p, upper, mid, endBone, ph, amp, bend) {
 
 const HUMANOID_STATES = {
   idle(p, ph, c) {
-    const t = c.time * (0.72 + c.light * 0.3) + c.seed;
-    const breath = Math.sin(t * 1.05);
+    // The breath rate carries a per-body jitter, not just a per-body phase. The
+    // old form put the seed inside `t`, which is a pure offset — so a rank of
+    // eight identical footmen breathed at one identical tempo forever, drifting
+    // apart never. A few percent of RATE is what breaks a chorus.
+    const t = c.time * (0.72 + c.light * 0.3) * c.breathRate + c.seed;
+    // ...and 1.05 was about eight breaths a minute. A body at rest takes twelve
+    // to twenty; the amplitudes below were near a degree, under the threshold of
+    // being seen at board distance at all.
+    const breath = breathe(t * 1.55);
     const drift = Math.sin(t * 0.41 + c.seed * 2.1);
     const shift = Math.sin(t * 0.27 + c.seed);      // slow weight transfer
 
     p.rot('hips', 0.01, drift * 0.05, shift * 0.035);
-    p.rot('spine', 0.02 + breath * 0.018, -drift * 0.04, -shift * 0.02);
-    p.rot('chest', -0.03 + breath * 0.022, -drift * 0.03, 0);
-    p.rot('neck', 0.02 - breath * 0.012, drift * 0.06, 0);
+    p.rot('spine', 0.02 + breath * 0.034, -drift * 0.04, -shift * 0.02);
+    p.rot('chest', -0.03 + breath * 0.042, -drift * 0.03, 0);
+    p.rot('neck', 0.02 - breath * 0.022, drift * 0.06, 0);
     p.rot('head', -0.04, drift * 0.10, -shift * 0.02);
 
     armsAtRest(p, 0.20 + c.bulk * 0.14, 0.30);
-    p.add('shoulderL', breath * 0.02, 0, -Math.abs(shift) * 0.02);
-    p.add('shoulderR', breath * 0.02, 0, Math.abs(shift) * 0.02);
+    p.add('shoulderL', breath * 0.034, 0, -Math.abs(shift) * 0.02);
+    p.add('shoulderR', breath * 0.034, 0, Math.abs(shift) * 0.02);
 
     // knees never lock; the weighted leg straightens
     p.rot('hipL', -0.02 + shift * 0.05, 0, shift * 0.02);
@@ -150,7 +243,7 @@ const HUMANOID_STATES = {
     p.rot('kneeR', 0.10 + shift * 0.05);
     p.rot('footL', -0.05); p.rot('footR', -0.05);
 
-    p.pos('motion', 0, breath * 0.006 * c.height, 0);
+    p.pos('motion', 0, breath * 0.013 * c.height, 0);
   },
 
   /** Stooped, dragging — used by wretches and anything carrying its own grave. */
@@ -244,7 +337,7 @@ const HUMANOID_STATES = {
   },
 
   strike(p, ph, c) {
-    const e = easeOut(clamp01(ph * 1.25));
+    const e = strikeCurve(ph);
     const heavy = c.bulk;
     p.rot('hips', 0.05, 0.34 * e - 0.30 * (1 - e), 0);
     p.rot('spine', lerp(-0.20, 0.26, e), lerp(-0.38, 0.40, e), 0);
@@ -462,7 +555,7 @@ const QUADRUPED_STATES = {
 
   /** The pounce. Everything extends at once. */
   strike(p, ph, c) {
-    const e = easeOut(clamp01(ph * 1.3));
+    const e = strikeCurve(ph);
     p.rot('hips', lerp(0.30, -0.30, e), 0, 0);
     p.rot('spine', lerp(0.34, -0.34, e), lerp(-0.16, 0.10, e), 0);
     p.rot('chest', lerp(0.20, -0.22, e), 0, 0);
@@ -606,7 +699,7 @@ const SPECTRE_STATES = {
   },
 
   strike(p, ph, c) {
-    const e = easeOut(clamp01(ph * 1.3));
+    const e = strikeCurve(ph);
     p.rot('hips', 0.06, lerp(-0.34, 0.40, e), 0);
     p.rot('spine', lerp(-0.22, 0.28, e), lerp(-0.30, 0.34, e), 0);
     p.rot('chest', lerp(-0.14, 0.22, e), lerp(-0.22, 0.26, e), 0);
@@ -732,6 +825,7 @@ const LEGS = {
 
 const _v = new THREE.Vector3();
 const _prev = new THREE.Vector3();
+const _v2 = new THREE.Vector3();
 const _tgt = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _m = new THREE.Matrix4();
@@ -762,6 +856,9 @@ export class Animator {
       bulk: this.weight,
       light: 1 - this.weight,
       gaitAmp: lerp(1.1, 0.72, this.weight),
+      // A few percent either side of nominal, fixed per body. This is the whole
+      // of what stops a rank of identical pieces pulsing as one metronome.
+      breathRate: 0.9 + hash(this.seed * 3.7) * 0.22,
       deathDir: 1,
       scratch: null,
     };
@@ -796,6 +893,10 @@ export class Animator {
 
     this.lookYaw = 0; this.lookPitch = 0;
     this._lookYaw = 0; this._lookPitch = 0;
+    // Which way the body is pointing, so world-space momentum can be rotated
+    // into the frame the pose is authored in. Written by the owner each frame.
+    this.facing = 0;
+    this._leanF = 0; this._leanS = 0;
     this.hitAmount = 0;
 
     this._springs = (SECONDARY[this.arch] || []).map((s) => ({
@@ -817,9 +918,33 @@ export class Animator {
       };
     }).filter(Boolean);
     this._ikWeight = 0;
+    // Which legs planted this frame. Drained by the owner every frame; audio,
+    // dust and camera all read the same list, so a footstep can never be heard
+    // where a foot did not land.
+    this.footfalls = [];
+    // Float64, not Float32: the stored phase is compared against a double, and
+    // the round-trip perturbs it by about 1e-8 — upwards half the time, which
+    // reads as the phase having gone backwards.
+    this._legPh = new Float64Array(this._legs.length).fill(-1);
+    // Stand-in for a body that has no feet, so the drift of a spectre still
+    // reaches whatever is listening. `foot` is the name the consumers read.
+    this._legPh0 = -1;
+    this._drift = this._legs.length ? null
+      : { foot: rig.rootBone, side: 0, phase: 0, drift: true };
     this._captureFootRest();
 
     this.stride = opts.stride ?? this._measureStride();
+    // The step the body is actually taking this frame. Everything that has to
+    // agree about where a foot goes — the phase advance and the solver's stance
+    // sweep — reads THIS, never `stride`, or the anti-skate guarantee breaks.
+    this.strideNow = this.stride;
+    this._strideScale = 1;
+    this._baseGaitAmp = this.ctx.gaitAmp;
+    // Four legs at fixed phase offsets cannot all absorb a longer step either:
+    // stretching a hound's stride took its planted paw from 0.24 to 0.91 of body
+    // speed. Measured, so the hounds walk at exactly the step their rig gives
+    // them. They cross their move in one bound anyway.
+    this._stretchMax = this.arch === ARCH.QUADRUPED ? 1 : STRIDE_STRETCH.max;
     this._lastPos = new THREE.Vector3();
     this._hasLast = false;
     this._accel = new THREE.Vector3();
@@ -827,14 +952,31 @@ export class Animator {
   }
 
   /**
-   * Walk one full gait cycle in place and measure how far the planted foot
-   * travels. That distance IS the stride: advance the cycle by it and the foot
-   * stays put in world space.
+   * Walk one full gait cycle in place and measure how far one foot travels
+   * fore-and-aft relative to the body.
+   *
+   * That excursion is one STEP, not one stride. A cycle contains two of them —
+   * left plants, then right — so the body must advance TWICE the excursion per
+   * cycle for a planted foot to stay put in world space. The doubling at the
+   * end is that second step, and it is not cosmetic: it is the difference
+   * between a body that walks and a body that minces.
+   *
+   * Reading the excursion as the whole stride is self-consistent (the solver
+   * derives its stance sweep from the same number, so the foot still does not
+   * skate) but it halves the step and therefore doubles the cadence needed to
+   * cover any distance. That is what put a queen crossing the board at 7.0 gait
+   * cycles a second — nine rendered frames per stride, which at board distance
+   * is a strobe rather than a walk.
    */
   _measureStride() {
     const feet = [];
     for (const [name] of this.rig.bones) if (/^(foot|paw)[LR]$/.test(name)) feet.push(name);
-    if (!feet.length || !this.states.walk) return 0.5 * this.height;
+    // A legless body (a spectre) has nothing to measure, so it takes the roster
+    // average: across the walking creatures the measured cycle comes to about
+    // 0.72 of body height. This tracked the OLD single-step number and was left
+    // at 0.5, which after the doubling made the wraith's cycle rate half again
+    // as fast as everything else on the board.
+    if (!feet.length || !this.states.walk) return 0.72 * this.height;
 
     const root = this.rig.rootBone;
     const saveRot = [];
@@ -876,7 +1018,12 @@ export class Animator {
 
     let travel = 0;
     for (const [, t] of track) travel = Math.max(travel, t.max - t.min);
-    return Math.max(0.15 * this.height, travel);
+    // Two steps a cycle is a BIPED fact. The quadruped cycle here is a bound —
+    // LEGS phases 0, 0.10, 0.48, 0.58, front pair then rear pair — not two
+    // alternating steps, and doubling it tripled the hounds' measured paw skate
+    // (0.09 to 0.30 of body speed). They keep the excursion they measure.
+    const perCycle = this.arch === ARCH.QUADRUPED ? 1 : 2;
+    return Math.max(0.15 * perCycle * this.height, travel * perCycle);
   }
 
   /** Crossfade into a state. One-shot states expect setPhase() each frame. */
@@ -892,8 +1039,16 @@ export class Animator {
 
   setPhase(p) { this.phase = clamp01(p); }
 
-  /** Which way this body falls. Set once, before playing 'death'. */
-  setDeathDir(d) { this.ctx.deathDir = d >= 0 ? 1 : -1; }
+  /**
+   * Which way this body falls, as a signed amount rather than a bare side.
+   * A blow taken square-on rolls the body less than one taken across it, so the
+   * magnitude carries through — the caller passes the lateral component of the
+   * actual blow. The floor keeps a head-on hit from collapsing straight down.
+   */
+  setDeathDir(d) {
+    const s = d >= 0 ? 1 : -1;
+    this.ctx.deathDir = s * clamp(Math.abs(d), 0.45, 1);
+  }
 
   /** Aim the head. Angles are relative to the body's facing, in radians. */
   lookAt(yaw, pitch = 0) {
@@ -921,14 +1076,48 @@ export class Animator {
         _prev.copy(this._vel);
         this._vel.copy(_v).multiplyScalar(inv);
         this._accel.copy(this._vel).sub(_prev).multiplyScalar(inv);
+
+        // Choose the cadence from speed, then let the step length follow it.
+        // Eased into, so a body accelerating out of a square opens its stride
+        // over a few frames instead of switching gait between one and the next.
+        const scale = strideAt(this.stride, this._vel.length(), this._stretchMax) / this.stride;
+        this._strideScale += (scale - this._strideScale) * (1 - Math.exp(-6 * dt));
+        this.strideNow = this.stride * this._strideScale;
+        // The legs have to actually reach as far as they are being asked to.
+        c.gaitAmp = this._baseGaitAmp * (0.62 + 0.38 * this._strideScale);
+
         // Anti-skate: advance the cycle by distance, never by wall clock.
-        this.gaitPhase = (this.gaitPhase + dist / this.stride) % 1;
+        this.gaitPhase = (this.gaitPhase + dist / this.strideNow) % 1;
         this._lastStep = dist;
       }
       this._lastPos.copy(worldPos);
       this._hasLast = true;
     } else {
       this._lastStep = 0;
+    }
+
+    // Plant detection, against the same 0.25 boundary _solveFeet calls stance.
+    this.footfalls.length = 0;
+    const walking = this.state === 'walk';
+    if (this._legs.length) {
+      for (let i = 0; i < this._legs.length; i++) {
+        const L = this._legs[i];
+        const ph = (this.gaitPhase + L.phase) % 1;
+        const was = this._legPh[i];
+        this._legPh[i] = walking ? ph : -1;
+        if (walking && was >= 0 && crossedUp(was, ph, 0.25)) this.footfalls.push(L);
+      }
+    } else if (this._drift) {
+      // A spectre has no legs, and the events are what movement sound and dust
+      // now hang off — so tying them to feet alone struck the Tollveil queen
+      // dumb and dustless the moment the old fixed two-per-move firing went
+      // away. It still has a gait phase; it just crosses the ground rather than
+      // stepping on it, so it gets one event a cycle instead of one a foot.
+      const was = this._legPh0;
+      this._legPh0 = walking ? this.gaitPhase : -1;
+      if (walking && was >= 0 && crossedUp(was, this.gaitPhase, 0.25)) {
+        this.footfalls.push(this._drift);
+      }
     }
 
     if (this.blend < 1) this.blend = Math.min(1, this.blend + dt * this.blendRate);
@@ -952,12 +1141,38 @@ export class Animator {
 
     // ── additive layers ─────────────────────────────────────────
     // head look-at, damped so it never snaps
-    const lk = Math.min(1, dt * 7);
+    const lk = 1 - Math.exp(-7 * dt);
     this._lookYaw += (this.lookYaw - this._lookYaw) * lk;
     this._lookPitch += (this.lookPitch - this._lookPitch) * lk;
     if (Math.abs(this._lookYaw) > 0.002 || Math.abs(this._lookPitch) > 0.002) {
       this.poseOut.add('neck', this._lookPitch * 0.35, this._lookYaw * 0.35, 0);
       this.poseOut.add('head', this._lookPitch * 0.65, this._lookYaw * 0.65, 0);
+    }
+
+    // ── momentum lean ───────────────────────────────────────────
+    // Velocity and acceleration were computed every frame and read by nothing
+    // but the cloth springs, so no body on this board ever leaned into or out of
+    // its own mass — every piece set off and stopped bolt upright. Acceleration
+    // is rotated into the body's own frame first, or the two factions (which
+    // face opposite ways) lean opposite ways for identical motion.
+    {
+      const cy = Math.cos(this.facing), sy = Math.sin(this.facing);
+      const aF = this._accel.x * sy + this._accel.z * cy;
+      const aS = this._accel.x * cy - this._accel.z * sy;
+      const heavy = 0.6 + this.weight * 0.8;
+      const tF = clamp(-aF * 0.013 * heavy, -0.20, 0.20);
+      const tS = clamp(-aS * 0.009 * heavy, -0.13, 0.13);
+      const lk2 = 1 - Math.exp(-9 * dt);
+      this._leanF += (tF - this._leanF) * lk2;
+      this._leanS += (tS - this._leanS) * lk2;
+      if (Math.abs(this._leanF) > 0.001 || Math.abs(this._leanS) > 0.001) {
+        this.poseOut.add('hips', this._leanF * 0.30, 0, this._leanS * 0.35);
+        this.poseOut.add('spine', this._leanF * 0.45, 0, this._leanS * 0.40);
+        this.poseOut.add('chest', this._leanF * 0.25, 0, this._leanS * 0.25);
+        // The head fights it. That counter-beat is what reads as a body with
+        // mass rather than a rigid figure tipped over.
+        this.poseOut.add('head', -this._leanF * 0.35, 0, -this._leanS * 0.30);
+      }
     }
 
     // impact flinch, decaying
@@ -985,17 +1200,22 @@ export class Animator {
     // ── foot locking ────────────────────────────────────────────
     // Only while actually walking, and faded in so a transition never snaps.
     const wantIK = this.state === 'walk' ? 1 : 0;
-    this._ikWeight += (wantIK - this._ikWeight) * Math.min(1, dt * 9);
+    this._ikWeight += (wantIK - this._ikWeight) * (1 - Math.exp(-9 * dt));
     if (this._ikWeight > 0.01 && this._legs.length) {
       this._solveFeet();
     }
 
     // ── secondary motion, applied on top of the written rotations ──
     if (this._springs.length) {
-      const ax = clamp(-this._accel.x * 0.045, -1.4, 1.4);
-      const az = clamp(-this._accel.z * 0.045, -1.4, 1.4);
-      const vz = clamp(-this._vel.z * 0.12, -0.9, 0.9);
-      const vx = clamp(-this._vel.x * 0.12, -0.9, 0.9);
+      // Body frame, not world frame. These end up on body-local bone axes, so
+      // feeding them raw world X and Z meant a cloak dragged correctly only when
+      // the body happened to be walking down -Z — and the two factions start
+      // facing opposite ways, so they got opposite drag for identical motion.
+      const cy = Math.cos(this.facing), sy = Math.sin(this.facing);
+      const ax = clamp(-(this._accel.x * cy - this._accel.z * sy) * 0.045, -1.4, 1.4);
+      const az = clamp(-(this._accel.x * sy + this._accel.z * cy) * 0.045, -1.4, 1.4);
+      const vz = clamp(-(this._vel.x * sy + this._vel.z * cy) * 0.12, -0.9, 0.9);
+      const vx = clamp(-(this._vel.x * cy - this._vel.z * sy) * 0.12, -0.9, 0.9);
       for (const s of this._springs) {
         const bone = this._rest.get(s.name);
         if (!bone) continue;
@@ -1013,7 +1233,15 @@ export class Animator {
     }
   }
 
-  /** Where each foot rests, in the rig's own frame. Measured once, at bind. */
+  /**
+   * Where each foot rests, in the rig's own frame. Measured once, at bind.
+   *
+   * There is deliberately no stride cap derived from leg length. At rest a leg
+   * is very nearly straight, so sqrt(L^2 - dy^2) is close to zero and any such
+   * cap collapses to nothing — measured, it produced a 0.072 stride for every
+   * creature on the roster. Horizontal reach is not a fixed budget: it is bought
+   * by dropping the pelvis, which is what _solveFeet does.
+   */
   _captureFootRest() {
     const root = this.rig.rootBone;
     root.updateMatrixWorld(true);
@@ -1023,6 +1251,7 @@ export class Animator {
       leg.restX = _v.x;
       leg.restY = _v.y;
       leg.restZ = _v.z;
+
     }
   }
 
@@ -1034,30 +1263,69 @@ export class Animator {
    * position moves backwards at exactly the speed the body moves forwards, and
    * it is stationary in the world. No accumulated plant, no handoff to snap.
    */
+  /** Where this leg's foot wants to be, in the rig's own frame, at phase `ph`. */
+  _footTarget(leg, q, lift, out) {
+    const ph = (this.gaitPhase + leg.phase) % 1;
+    let z, y;
+    if (ph >= 0.25 && ph < 0.75) {
+      z = q - 2 * q * ((ph - 0.25) / 0.5);
+      y = 0;
+    } else {
+      const t = ph >= 0.75 ? (ph - 0.75) / 0.5 : (ph + 0.25) / 0.5;
+      z = -q + 2 * q * smooth(t);
+      // Rise fast, hold, and come down with zero slope so the foot settles onto
+      // the stone instead of arriving at it with speed. A plain sine bell lands
+      // at full descent rate, which is what made every step a small stamp.
+      y = (t < 0.42 ? smooth(t / 0.42) : Math.pow(Math.cos((t - 0.42) / 0.58 * Math.PI * 0.5), 2)) * lift;
+    }
+    out.set(leg.restX, leg.restY + y, leg.restZ + z);
+    return ph;
+  }
+
   _solveFeet() {
     const root = this.rig.rootBone;
     root.updateMatrixWorld(true);
-    const q = this.stride * 0.25;         // half the ground contact sweep
-    const lift = this.height * 0.085;
+    // Half the ground-contact sweep. Stance lasts half a cycle, over which the
+    // body advances strideNow/2, so the foot must travel 2q = strideNow/2
+    // backwards relative to it. Same number the phase advance used, or the two
+    // disagree and the "planted" foot slides.
+    const q = this.strideNow * 0.25;
+    const lift = this.height * 0.085 * (0.7 + 0.3 * this._strideScale);
     const w = this._ikWeight;
 
-    for (const leg of this._legs) {
-      const ph = (this.gaitPhase + leg.phase) % 1;
-      const stance = ph >= 0.25 && ph < 0.75;
-
-      let z, y;
-      if (stance) {
-        const t = (ph - 0.25) / 0.5;
-        z = q - 2 * q * t;
-        y = 0;
-      } else {
-        // swing runs 0.75 -> 1.25, remapped to 0..1
-        const t = ph >= 0.75 ? (ph - 0.75) / 0.5 : (ph + 0.25) / 0.5;
-        const e = smooth(t);
-        z = -q + 2 * q * e;
-        y = Math.sin(t * Math.PI) * lift;
+    // A longer step is only free if the leg is long enough to take it. Where it
+    // is not, the solver used to shorten the leg toward the hip — which is a
+    // planted foot sliding forwards, and it was firing on roughly half of all
+    // walk frames. Drop the pelvis instead, by exactly the shortfall of the
+    // worst leg. That is also what a body does: you sink to take a long stride.
+    const motion = this._rest.get('motion');
+    if (motion) {
+      let over = 0, vertical = 1;
+      for (const leg of this._legs) {
+        this._footTarget(leg, q, lift, _tgt);
+        _v.copy(_tgt).applyMatrix4(root.matrixWorld);
+        _m2.copy(leg.hip.parent.matrixWorld).invert();
+        _v.applyMatrix4(_m2).sub(leg.hip.position);
+        const d = _v.length();
+        const short = d - (leg.L1 + leg.L2) * 0.995;
+        if (short > over) { over = short; vertical = d > 1e-5 ? Math.abs(_v.y) / d : 1; }
       }
-      _tgt.set(leg.restX, leg.restY + y, leg.restZ + z);
+      if (over > 1e-4) {
+        // `over` is how much too FAR the target is along the hip->foot line, but
+        // the correction is applied straight down. Those are only the same thing
+        // for a vertical leg: at the ends of a long stride the line is well off
+        // vertical, so a drop of `over` closes less than `over` of the gap and
+        // the clamp went on firing on most leg-frames. Divide by how vertical
+        // the line actually is, with a floor so a near-horizontal reach cannot
+        // ask for an unbounded drop.
+        const drop = over / Math.max(0.4, vertical);
+        motion.position.y -= Math.min(drop, this.height * 0.16) * w;
+        root.updateMatrixWorld(true);
+      }
+    }
+
+    for (const leg of this._legs) {
+      this._footTarget(leg, q, lift, _tgt);
 
       // rig-local target -> the hip's parent space
       _v.copy(_tgt).applyMatrix4(root.matrixWorld);
@@ -1099,7 +1367,13 @@ export class Animator {
     this._hasLast = false;
     this._vel.set(0, 0, 0);
     this._accel.set(0, 0, 0);
+    this._strideScale = 1;
+    this.strideNow = this.stride;
+    this.ctx.gaitAmp = this._baseGaitAmp;
+    if (this._legPh) this._legPh.fill(-1);
+    this._legPh0 = -1;
     this._lookYaw = this._lookPitch = 0;
+    this._leanF = this._leanS = 0;
     for (const s of this._springs) { s.ax = s.vx = s.az = s.vz = 0; }
     this._ikWeight = 0;
     this._lastStep = 0;

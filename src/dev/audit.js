@@ -1,8 +1,8 @@
 import * as THREE from '../../vendor/three.module.js';
-import { Animator, ARCH } from '../gfx/anim.js';
+import { Animator, ARCH, strideAt } from '../gfx/anim.js';
 import { CREATURES, CREATURE_IDS } from '../gfx/characters/index.js';
 import { ROSTER, PIECE_ORDER, FACTIONS } from '../data/manifest.js';
-import { TIMING, GAIT, PIECE_SCALE } from '../gfx/pieces.js';
+import { TIMING, GAIT, PIECE_SCALE, moveDuration } from '../gfx/pieces.js';
 
 /**
  * The quality audit.
@@ -196,21 +196,49 @@ function auditFootSkate(rep) {
       }
     }
 
-    // Cadence: cycles per second at this piece's authored move speed. Humans
-    // walk at roughly 1 cycle/s; anything past ~2.6 reads as a cartoon scurry.
+    // Cadence, in gait cycles per second.
+    //
+    // This used to divide the AUTHORED GAIT.speed by the stride — a speed the
+    // game only ever reaches on short moves, because moveDuration caps how long
+    // a crossing may take and therefore silently overrides it. A queen really
+    // crossing seven tiles ran at 7.0 cycles/s while this reported 2.28 and
+    // passed. So sample the real thing: the effective speed at the distances a
+    // piece actually moves, through the same duration and stride-warp maths the
+    // game uses.
     const gait = GAIT[meta.type] || { speed: 2, leap: 0 };
-    const moveSpeed = gait.speed;
-    const cadence = moveSpeed / anim.stride;
     rep.note(`stride:${id}`, +anim.stride.toFixed(3));
-    rep.note(`cadence:${id}`, +cadence.toFixed(2));
-    // A leaping piece covers its move in one bound; it never walks far enough
-    // for cadence to matter.
     if (gait.leap > 0.4) {
-      rep.note(`gait:${id}`, 'leap');
-    } else if (cadence > 2.8) {
-      rep.major('anim', 'cadence', `${id}: ${cadence.toFixed(2)} gait cycles/s — too frantic`);
-    } else if (cadence < 0.55) {
-      rep.minor('anim', 'cadence', `${id}: ${cadence.toFixed(2)} gait cycles/s — sluggish`);
+      rep.note(`gait:${id}`, 'leap');   // a bound, not a walk — cadence is moot
+    } else {
+      let worst = 0, worstAt = 0, worstFpc = Infinity;
+      for (const dist of [1, 1.414, 2, 3, 5, 7]) {
+        const dur = moveDuration(dist, gait.speed);
+        // PEAK speed, not average. travelProfile cruises at 1/(1-r) times the
+        // mean, and the legs have to keep up with the cruise, not with the
+        // average of a move that starts and ends stopped. Judging the average
+        // is how the old check reported 2.28 for a queen really running at 7.0.
+        const r = Math.min(0.5, Math.max(0.12, 0.22 / dur));
+        const speed = (dist / dur) / (1 - r);
+        const cadence = speed / strideAt(anim.stride, speed, anim._stretchMax);
+        if (cadence > worst) { worst = cadence; worstAt = dist; }
+        worstFpc = Math.min(worstFpc, 60 / cadence);
+      }
+      rep.note(`cadence:${id}`, +worst.toFixed(2));
+      rep.note(`framesPerCycle:${id}`, +worstFpc.toFixed(1));
+      // A resting human walks near 1 cycle/s and runs near 1.8. Past 2.2 the
+      // legs are covering ground by spinning rather than by striding.
+      if (worst > 2.2) {
+        rep.major('anim', 'cadence',
+          `${id}: ${worst.toFixed(2)} gait cycles/s over ${worstAt} tiles — too frantic`);
+      } else if (worst < 0.55) {
+        rep.minor('anim', 'cadence', `${id}: ${worst.toFixed(2)} gait cycles/s — sluggish`);
+      }
+      // Below about twelve frames a stride the walk reads as a strobe however
+      // correct its geometry is.
+      if (worstFpc < 12) {
+        rep.major('anim', 'gait-strobe',
+          `${id}: only ${worstFpc.toFixed(1)} frames per gait cycle at 60fps`);
+      }
     }
 
     // Perfect anti-skate is impossible without IK; anything under ~40% of body
@@ -387,7 +415,7 @@ function auditAudio(VF, rep) {
   const REQUIRED = [
     'ui_hover', 'ui_click', 'ui_back', 'ui_deny',
     'piece_lift', 'piece_place', 'move_slide', 'move_gallop',
-    'capture_slash', 'capture_crush', 'capture_bite', 'capture_arcane',
+    'capture_slash', 'capture_crush', 'capture_bite', 'capture_arcane', 'capture_swing',
     'bone_crunch', 'blood_splat', 'flesh_tear', 'gore_burst',
     'death_shriek', 'death_gurgle', 'death_collapse', 'soul_rise',
     'check_toll', 'checkmate_bell', 'stalemate_drone', 'promote_ritual',
