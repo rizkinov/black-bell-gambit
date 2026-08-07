@@ -1790,7 +1790,14 @@ async function presentKill(attacker, victim, move) {
 async function presentCastle(rookRig, rookTo) {
   SFX.play('castle_stone', { volume: 0.95 });
   rig.shake(0.16);
+  // The king has already moved, and it is standing on a square this rook has to
+  // cross — kingside the king lands on g1 and the rook goes h1 to f1 straight
+  // over it. Measured, the rook walked 56 litres of itself through the king at
+  // the midpoint. So it goes round, stepping toward the back edge rather than
+  // into the rank of pawns still standing in front of it.
+  const away = rookRig.root.position.z >= 0 ? 1 : -1;
   await rookRig.moveTo(rookTo, {
+    bow: 1.15, bowX: 0, bowZ: away,
     onStep: (leg) => { leg.foot.getWorldPosition(_w); vfx.dust(_w, 0.55); },
   });
   vfx.dust(worldOfSquare(rookTo), 1.2);

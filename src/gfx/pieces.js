@@ -657,6 +657,9 @@ export class PieceRig {
       onLand: opts.onLand || null,
       steps: g.arcs,
       leap: g.leap,
+      bow: opts.bow || 0,
+      bowX: opts.bowX || 0,
+      bowZ: opts.bowZ || 0,
     });
   }
 
@@ -904,6 +907,18 @@ export class PieceRig {
       }
     } else {
       this.root.position.lerpVectors(this._from, this._to, travelProfile(k, a.dur));
+      // A bow: step out of the straight line and back into it. Used when the
+      // shortest path runs through somebody — a castling rook crosses the square
+      // the king has just landed on, and used to walk 56 litres of itself
+      // through it.
+      if (a.bow) {
+        // Fattened, not a plain sine. A sine is already closing at 90% of the
+        // walk, and that is exactly where a castling rook draws level with the
+        // king it is going round.
+        const s = Math.pow(Math.sin(Math.PI * k), 0.55) * a.bow;
+        this.root.position.x += a.bowX * s;
+        this.root.position.z += a.bowZ * s;
+      }
       this.root.position.y = 0;
       // Footfalls are no longer fired from here. They come from the animator,
       // at the phase the solver actually plants a foot — see _drainFootfalls.

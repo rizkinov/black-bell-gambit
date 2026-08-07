@@ -1,10 +1,10 @@
 import * as THREE from '../../vendor/three.module.js';
-import { Animator, ARCH, strideAt } from '../gfx/anim.js';
+import { Animator, ARCH, strideAt, CONTACT_AT } from '../gfx/anim.js';
 import { CREATURES, CREATURE_IDS } from '../gfx/characters/index.js';
-import { ROSTER, PIECE_ORDER, FACTIONS } from '../data/manifest.js';
+import { ROSTER, PIECE_ORDER, FACTIONS, KILL_RITE } from '../data/manifest.js';
 import { temperamentOf } from '../data/temperament.js';
 import { voxelise, sharedLitres, skinTo, boneGroups, selfOverlap, selfBaseline } from './overlap.js';
-import { TIMING, GAIT, PIECE_SCALE, moveDuration, travelProfile, MAX_PIECE_WIDTH, MAX_PIECE_DEPTH } from '../gfx/pieces.js';
+import { TIMING, GAIT, PIECE_SCALE, moveDuration, travelProfile, MAX_PIECE_WIDTH, MAX_PIECE_DEPTH, MELEE_RANGE, LUNGE_LENGTH } from '../gfx/pieces.js';
 
 /**
  * The quality audit.
@@ -204,6 +204,21 @@ const SELF_CONTACT_CEILING = {
  *
  * Raise one of these only with a measurement and a sentence saying why.
  */
+/**
+ * How far a landing blow may reach into the body it lands on before it stops
+ * reading as a blow and starts reading as two bodies in the same place.
+ *
+ * Far above the half-litre used for two pieces standing apart, because at the
+ * moment of a kill some intersection is the entire point — the previous version
+ * of this game resolved contact across up to 3.46 units of empty air and that
+ * was the worst thing about its combat. Set from the measured distribution: the
+ * deepest matchup on the roster reaches 4.1L at the contact frame, and pulling
+ * the bodies further apart to satisfy a tighter number would put the weapon
+ * back in the air. This exists to catch a body sinking INTO another, not a
+ * weapon arriving on one.
+ */
+const CONTACT_ALLOWED = 5.0;
+
 const RESIDUAL = {
   'briar_hound|rimefen_hound': 0.7,
   'iron_penitent|mire_bulwark': 2.0,
@@ -228,6 +243,81 @@ function poseBody(b, state, phase, pos, yaw, time = 0.7) {
   b.holder.updateMatrixWorld(true);
   b.mesh.updateMatrixWorld(true);
   return voxelise(skinTo(b.mesh, b.rig.geometry, b.xyz), b.rig.geometry);
+}
+
+
+/**
+ * Overlap the SEQUENCER causes — two bodies driven together by the turn
+ * presentation rather than by standing next to each other.
+ *
+ * Neither of these can be found by looking at squares, because in both cases a
+ * body is somewhere no square is.
+ */
+function auditSequencedOverlap(rep, bodies, poseBody) {
+  // ── castling ──
+  // playMove moves the KING first and then walks the rook past it: kingside the
+  // king lands on g1 and the rook crosses h1 -> f1 straight through it, and
+  // queenside the king lands on c1 and the rook crosses a1 -> d1 through that.
+  // The rook's own square is empty; the king's is not.
+  const CASTLE_BOW = 1.15;   // must match presentCastle in main.js
+  const CASTLES = [
+    { name: 'kingside', rookFrom: 3.5, rookTo: 1.5, kingAt: 2.5 },
+    { name: 'queenside', rookFrom: -3.5, rookTo: -0.5, kingAt: -1.5 },
+  ];
+  for (const side of [{ rook: 'mire_bulwark', king: 'oathward_knight' },
+    { rook: 'iron_penitent', king: 'bell_warden' }]) {
+    const R = bodies.get(side.rook), K = bodies.get(side.king);
+    if (!R || !K) continue;
+    for (const c of CASTLES) {
+      const dur = moveDuration(Math.abs(c.rookTo - c.rookFrom), (GAIT.r || { speed: 1.3 }).speed);
+      let worst = 0, at = 0;
+      const vk = poseBody(K, 'idle', 0, [c.kingAt, 0], Math.PI);
+      for (let i = 0; i <= 12; i++) {
+        const k = i / 12;
+        const x = c.rookFrom + (c.rookTo - c.rookFrom) * travelProfile(k, dur);
+        // The same bow presentCastle walks: out toward the back edge and back.
+        const z = 3.5 + Math.pow(Math.sin(Math.PI * k), 0.55) * CASTLE_BOW;
+        const vr = poseBody(R, 'walk', (k * 3) % 1, [x, z - 3.5], Math.PI);
+        const r = sharedLitres(vr, vk);
+        if (r.litres > worst) { worst = r.litres; at = k; }
+      }
+      rep.note(`castle:${side.rook}/${c.name}`, +worst.toFixed(2));
+      if (worst > OVERLAP_MAJOR) {
+        rep.major('overlap', 'castle-through-king',
+          `${c.name}: the ${side.rook} passes ${worst.toFixed(2)}L through the ${side.king} at ${(at * 100).toFixed(0)}% of its walk`);
+      }
+    }
+  }
+
+  // ── the killing blow ──
+  // Some intersection here is CORRECT: a blow that lands is supposed to reach
+  // into the body it lands on. What is not correct is two bodies merging, so
+  // this is judged against a looser line than two pieces standing apart.
+  let worstHit = null;
+  for (const [ai, A] of bodies) {
+    // A caster never closes — KILL_RITE gives the bishop and the queen a `cast`
+    // block and presentKill passes close:false for them, so simulating a melee
+    // lunge for one is measuring an attack it does not make. The Tollveil Wraith
+    // is the enemy queen and every one of its "merged bodies" was this.
+    if (KILL_RITE[ARCH_OF[ai].type] && KILL_RITE[ARCH_OF[ai].type].cast) continue;
+    for (const [bi, B] of bodies) {
+      if (A === B) continue;
+      const stand = Math.max(MELEE_RANGE, A.rig.front + B.rig.front + 0.16);
+      const gap = stand - LUNGE_LENGTH * (1 - Math.pow(1 - CONTACT_AT, 3));
+      const va = poseBody(A, 'strike', CONTACT_AT, [0, 0], Math.PI);
+      const vb = poseBody(B, 'hurt', 0.12, [0, -gap], 0);
+      const r = sharedLitres(va, vb);
+      if (!worstHit || r.litres > worstHit.litres) worstHit = { litres: r.litres, ai, bi, gap };
+      if (r.litres > CONTACT_ALLOWED) {
+        rep.major('overlap', 'blow-merges-bodies',
+          `${ai} striking ${bi}: ${r.litres.toFixed(2)}L overlap at contact, ${gap.toFixed(2)} apart`);
+      }
+    }
+  }
+  if (worstHit) {
+    rep.note('worstContactOverlap',
+      `${worstHit.ai}->${worstHit.bi} ${worstHit.litres.toFixed(2)}L at ${worstHit.gap.toFixed(2)}`);
+  }
 }
 
 /**
@@ -330,6 +420,8 @@ function auditOverlap(rep) {
     rep.note('worstNeighbourOverlap',
       `${worstPair.a}/${worstPair.c} ${worstPair.how} ${worstPair.litres.toFixed(2)}L`);
   }
+
+  auditSequencedOverlap(rep, bodies, poseBody);
 
   for (const [, b] of bodies) b.rig.geometry.dispose();
 }

@@ -290,8 +290,11 @@ const HUMANOID_STATES = {
     p.add('chest', 0.16, 0, 0.04);
     p.add('neck', -0.10, 0, 0);
     p.add('head', 0.14, 0, 0);
-    p.add('shoulderL', 0.16, 0, -0.10);
-    p.add('shoulderR', 0.16, 0, 0.10);
+    // Forward, not inward. The -0.10/+0.10 pulled both arms toward the
+    // centreline, and on the Iron Penitent — whose flare is near the floor
+    // because it is wide — the two hands ended up inside each other.
+    p.add('shoulderL', 0.16, 0, 0.02);
+    p.add('shoulderR', 0.16, 0, -0.02);
     p.add('hipL', 0.10); p.add('hipR', 0.10);
     p.add('kneeL', 0.22); p.add('kneeR', 0.22);
   },
@@ -312,8 +315,13 @@ const HUMANOID_STATES = {
 
     // Arms swing in opposition to the legs.
     const sw = Math.sin(a) * 0.42 * c.gaitAmp;
-    p.rot('shoulderL', -sw, 0, -0.18 - c.bulk * 0.12);
-    p.rot('shoulderR', sw, 0, 0.18 + c.bulk * 0.12);
+    // Same carriage as standing. These read -0.18 - bulk*0.12, which on this
+    // rig is INWARD — the walk was pulling the arms across the pelvis, and on
+    // the Ashstrider and the Iron Penitent the whole hand ended up inside the
+    // hips for part of every stride. Walking does not change how wide a body
+    // hangs its arms; it swings them fore and aft.
+    p.rot('shoulderL', -sw, 0, c.armFlare);
+    p.rot('shoulderR', sw, 0, -c.armFlare);
     p.rot('elbowL', 0.34 + Math.max(0, -sw) * 0.5, 0, 0);
     p.rot('elbowR', 0.34 + Math.max(0, sw) * 0.5, 0, 0);
 
@@ -367,7 +375,7 @@ const HUMANOID_STATES = {
     // -0.62 rolled the off arm hard across the chest and, on a wide body, into
     // it: measured 0.097 from the centreline against a torso half-width near
     // 0.15. It still counterbalances; it just does not pass through the ribs.
-    p.rot('shoulder' + O, 0.42 * e, -0.20 * e * m, -0.26 * e * m);
+    p.rot('shoulder' + O, 0.42 * e, -0.20 * e * m, -0.08 * e * m);
     p.rot('elbow' + O, 0.70 * e, 0, 0);
 
     // Load the back leg.
@@ -390,7 +398,8 @@ const HUMANOID_STATES = {
     p.rot('neck', lerp(0.10, -0.06, e), lerp(0.16, -0.10, e) * m, 0);
     p.rot('head', lerp(0.06, 0.16, e), lerp(0.30, -0.10, e) * m, 0);
 
-    p.rot('shoulder' + W, lerp(-1.55 - heavy * 0.5, 1.05, e), lerp(0.30, -0.34, e) * m, lerp(0.42, 0.16, e) * m);
+    p.rot('shoulder' + W, lerp(-1.55 - heavy * 0.5, 1.05, e), lerp(0.30, -0.34, e) * m,
+      (c.armFlare + lerp(0.42, 0.16, e)) * m);
     p.rot('elbow' + W, lerp(0.85 + heavy * 0.35, 0.10, e), 0, 0);
     // The off arm swung to -0.78 across the body, putting the elbow 0.042 from
     // the chest centreline — inside the torso, on the one frame hitstop stops
@@ -398,7 +407,8 @@ const HUMANOID_STATES = {
     // Outward at the finish, not inward. As the torso rotates through the blow
     // the off arm trails wide; rolling it further in at the end put the elbow
     // 0.088 beside and 0.055 BEHIND the chest centre, which is inside the ribs.
-    p.rot('shoulder' + O, lerp(0.42, -0.34, e), lerp(-0.20, 0.10, e) * m, lerp(-0.26, -0.02, e) * m);
+    p.rot('shoulder' + O, lerp(0.42, -0.34, e), lerp(-0.20, 0.10, e) * m,
+      (-c.armFlare + lerp(-0.26, -0.02, e)) * m);
     p.rot('elbow' + O, lerp(0.70, 0.30, e), 0, 0);
 
     p.rot('hipL', lerp(-0.28, 0.52, e), 0, 0);
@@ -427,8 +437,14 @@ const HUMANOID_STATES = {
     p.rot('chest', -0.24 * d, 0, 0.10 * d);
     p.rot('neck', -0.18 * d, 0, 0);
     p.rot('head', -0.40 * d, shake * 0.12, 0.22 * d);
-    p.rot('shoulderL', 0.62 * d, 0, -0.72 * d);
-    p.rot('shoulderR', 0.58 * d, 0, 0.70 * d);
+    // -0.72/+0.70 folded both arms across the pelvis. A flinch pulls them in,
+    // and stops at the body.
+    // Relative to how this body carries its arms, not absolute. Setting the
+    // roll outright throws away the resting flare, so two arms swinging forward
+    // together meet at the centreline — and on a narrow body the two hands end
+    // up inside each other.
+    p.rot('shoulderL', 0.62 * d, 0, c.armFlare - 0.30 * d);
+    p.rot('shoulderR', 0.58 * d, 0, -c.armFlare + 0.29 * d);
     p.rot('elbowL', 0.90 * d); p.rot('elbowR', 0.86 * d);
     p.rot('hipL', -0.16 * d); p.rot('hipR', -0.10 * d);
     p.rot('kneeL', 0.36 * d); p.rot('kneeR', 0.30 * d);
@@ -453,8 +469,15 @@ const HUMANOID_STATES = {
     p.rot('head', -0.55 * buckle + 0.85 * land, dir * 0.40 * fold, dir * 0.35 * fold);
 
     // Arms give up before the legs do.
-    p.rot('shoulderL', 1.15 * buckle + 0.55 * fold + flail * 0.3, -0.25 * fold, -1.05 * buckle - 0.35 * land);
-    p.rot('shoulderR', 1.05 * buckle + 0.50 * fold - flail * 0.3, 0.25 * fold, 1.00 * buckle + 0.35 * land);
+    // 1.70 radians of forward swing threw the arms up over the head — on the
+    // Sorcerer the whole staff hand ended up inside her own skull — and the
+    // roll folded them across the pelvis on the way. A body that gives up drops
+    // its arms. The corpse holds whatever this ends on, so it is the pose on
+    // screen longest.
+    p.rot('shoulderL', 0.72 * buckle + 0.30 * fold + flail * 0.3, -0.25 * fold,
+      c.armFlare - 0.42 * buckle - 0.16 * land);
+    p.rot('shoulderR', 0.66 * buckle + 0.28 * fold - flail * 0.3, 0.25 * fold,
+      -c.armFlare + 0.40 * buckle + 0.15 * land);
     p.rot('elbowL', 0.95 * buckle + 0.65 * fold);
     p.rot('elbowR', 0.90 * buckle + 0.60 * fold);
 
@@ -482,8 +505,8 @@ const HUMANOID_STATES = {
     p.add('head', -0.40 * crouch, 0, 0);
     p.add('hipL', -0.95 * crouch); p.add('kneeL', 1.55 * crouch);
     p.add('hipR', -0.95 * crouch); p.add('kneeR', 1.55 * crouch);
-    p.add('shoulderL', 0.5 * crouch, 0, -0.4 * crouch);
-    p.add('shoulderR', 0.5 * crouch, 0, 0.4 * crouch);
+    p.add('shoulderL', 0.5 * crouch, 0, 0.06 * crouch);
+    p.add('shoulderR', 0.5 * crouch, 0, -0.06 * crouch);
     p.addPos('motion', 0, -0.55 * crouch * c.height, 0);
   },
 

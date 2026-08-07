@@ -168,3 +168,84 @@ export function selfBaseline(mesh, geo, skeleton, groups) {
 }
 
 export { CELL };
+
+/**
+ * Is this part INSIDE that part?
+ *
+ * Surface co-location — the voxel test above — answers "do these two surfaces
+ * share space", which is the right question for two separate bodies and the
+ * wrong one for a body against itself, where a hand resting on a hip is
+ * authored contact and scores highly.
+ *
+ * The question that actually matters for a prop clipping its own owner is
+ * whether the prop's solid is inside the body's solid. These parts are blocky
+ * and each is rigidly bound to one bone, so a part's own bone-local axis-aligned
+ * box is a tight fit for it — far tighter than a world-space box, because the
+ * box turns with the limb. So: build each part's box in ITS OWN bone space once,
+ * at bind time, then transform the other part's posed vertices into that space
+ * and count how many land inside.
+ *
+ * The answer is a FRACTION of a part's own vertices, which is readable without
+ * knowing anything about the creature: "38% of the staff head is inside the
+ * pelvis" needs no threshold to be understood.
+ */
+export function partBoxes(geo, groups) {
+  const pa = geo.attributes.position;
+  const boxes = new Map();
+  for (const [bone, tris] of groups) {
+    const idx = geo.index;
+    const b = new THREE.Box3();
+    const v = new THREE.Vector3();
+    const seen = new Set();
+    for (const t of tris) {
+      for (let k = 0; k < 3; k++) {
+        const vi = idx.getX(t + k);
+        if (seen.has(vi)) continue;
+        seen.add(vi);
+        v.fromBufferAttribute(pa, vi);
+        b.expandByPoint(v);
+      }
+    }
+    boxes.set(bone, { box: b, verts: [...seen] });
+  }
+  return boxes;
+}
+
+const _p = new THREE.Vector3();
+const _inv = new THREE.Matrix4();
+
+/**
+ * For every unrelated pair of parts, the largest fraction of one that is inside
+ * the other's box. `bindInv` is each bone's inverse bind matrix, which takes a
+ * world point back into the space the box was measured in.
+ */
+export function insidePairs(mesh, geo, skeleton, groups, boxes, minFraction = 0.10) {
+  const pa = geo.attributes.position;
+  const posed = new Float64Array(pa.count * 3);
+  skinTo(mesh, geo, posed);
+  const out = [];
+  const keys = [...boxes.keys()];
+  for (const bi of keys) {
+    const bone = skeleton.bones[bi];
+    if (!bone) continue;
+    // world -> this bone's bind space
+    _inv.copy(bone.matrixWorld).multiply(skeleton.boneInverses[bi]).invert();
+    const { box } = boxes.get(bi);
+    for (const oi of keys) {
+      if (oi === bi) continue;
+      const other = skeleton.bones[oi];
+      if (!other || related(bone, other)) continue;
+      const verts = boxes.get(oi).verts;
+      let inside = 0;
+      for (const vi of verts) {
+        _p.set(posed[vi * 3], posed[vi * 3 + 1], posed[vi * 3 + 2]).applyMatrix4(_inv);
+        if (box.containsPoint(_p)) inside++;
+      }
+      const f = inside / Math.max(1, verts.length);
+      if (f >= minFraction) {
+        out.push({ part: other.name, inside: bone.name, fraction: +f.toFixed(3), verts: verts.length });
+      }
+    }
+  }
+  return out.sort((a, b) => b.fraction - a.fraction);
+}
