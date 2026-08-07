@@ -189,6 +189,78 @@ export { CELL };
  * knowing anything about the creature: "38% of the staff head is inside the
  * pelvis" needs no threshold to be understood.
  */
+/**
+ * The same, but split into the primitives a part is actually made of.
+ *
+ * One box around a whole part is mostly air whenever the part is long and
+ * diagonal — a staff, a maul, a spear — and testing containment against that
+ * box reports the air as solid. The builders compose each part from separate
+ * primitives, and separate primitives share no vertices, so the connected
+ * components of a bone's triangles ARE those primitives. A box each, and the
+ * air goes away.
+ */
+export function partComponentBoxes(geo, groups) {
+  const pa = geo.attributes.position, idx = geo.index;
+  const out = new Map();
+  for (const [bone, tris] of groups) {
+    // union-find over vertex indices touched by this bone
+    const parent = new Map();
+    const find = (x) => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
+    const link = (x, y) => { x = find(x); y = find(y); if (x !== y) parent.set(x, y); };
+    for (const t of tris) {
+      for (let k = 0; k < 3; k++) { const v = idx.getX(t + k); if (!parent.has(v)) parent.set(v, v); }
+      link(idx.getX(t), idx.getX(t + 1));
+      link(idx.getX(t + 1), idx.getX(t + 2));
+    }
+    const comps = new Map();
+    const v = new THREE.Vector3();
+    for (const vi of parent.keys()) {
+      const r = find(vi);
+      let c = comps.get(r);
+      if (!c) { c = { box: new THREE.Box3(), verts: [] }; comps.set(r, c); }
+      v.fromBufferAttribute(pa, vi);
+      c.box.expandByPoint(v);
+      c.verts.push(vi);
+    }
+    out.set(bone, [...comps.values()]);
+  }
+  return out;
+}
+
+/**
+ * For every unrelated pair of parts, the largest fraction of one that lies
+ * inside the other — tested against the other's PRIMITIVES, not its outline.
+ */
+export function insideParts(mesh, geo, skeleton, comps, minFraction = 0.08) {
+  const pa = geo.attributes.position;
+  const posed = new Float64Array(pa.count * 3);
+  skinTo(mesh, geo, posed);
+  const out = [];
+  const keys = [...comps.keys()];
+  for (const bi of keys) {
+    const bone = skeleton.bones[bi];
+    if (!bone) continue;
+    _inv.copy(bone.matrixWorld).multiply(skeleton.boneInverses[bi]).invert();
+    const boxes = comps.get(bi);
+    for (const oi of keys) {
+      if (oi === bi) continue;
+      const other = skeleton.bones[oi];
+      if (!other || related(bone, other)) continue;
+      let total = 0, inside = 0;
+      for (const c of comps.get(oi)) {
+        for (const vi of c.verts) {
+          total++;
+          _p.set(posed[vi * 3], posed[vi * 3 + 1], posed[vi * 3 + 2]).applyMatrix4(_inv);
+          for (const b of boxes) if (b.box.containsPoint(_p)) { inside++; break; }
+        }
+      }
+      const f = inside / Math.max(1, total);
+      if (f >= minFraction) out.push({ part: other.name, inside: bone.name, fraction: +f.toFixed(3) });
+    }
+  }
+  return out.sort((a, b) => b.fraction - a.fraction);
+}
+
 export function partBoxes(geo, groups) {
   const pa = geo.attributes.position;
   const boxes = new Map();
@@ -248,4 +320,30 @@ export function insidePairs(mesh, geo, skeleton, groups, boxes, minFraction = 0.
     }
   }
   return out.sort((a, b) => b.fraction - a.fraction);
+}
+
+/**
+ * The true volume of a part, by the divergence theorem.
+ *
+ * Every part here is a closed box or a small cluster of them, so the signed
+ * tetrahedron sum is exact. This matters because the two cheap stand-ins are
+ * both badly wrong on this roster: a part's VERTEX COUNT says a hand and a maul
+ * are comparable, and a part's AXIS-ALIGNED BOX says the Iron Penitent's maul
+ * is four hundred litres, because the box of a long diagonal object is mostly
+ * air. Ranking clips by anything other than real volume puts a hand inside a
+ * hand above a shield inside a torso.
+ */
+export function partVolume(geo, tris) {
+  const pa = geo.attributes.position, idx = geo.index;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  let v6 = 0;
+  for (const t of tris) {
+    a.fromBufferAttribute(pa, idx.getX(t));
+    b.fromBufferAttribute(pa, idx.getX(t + 1));
+    c.fromBufferAttribute(pa, idx.getX(t + 2));
+    v6 += a.x * (b.y * c.z - b.z * c.y)
+        + a.y * (b.z * c.x - b.x * c.z)
+        + a.z * (b.x * c.y - b.y * c.x);
+  }
+  return Math.abs(v6) / 6;
 }

@@ -3,7 +3,7 @@ import { Animator, ARCH, strideAt, CONTACT_AT } from '../gfx/anim.js';
 import { CREATURES, CREATURE_IDS } from '../gfx/characters/index.js';
 import { ROSTER, PIECE_ORDER, FACTIONS, KILL_RITE } from '../data/manifest.js';
 import { temperamentOf } from '../data/temperament.js';
-import { voxelise, sharedLitres, skinTo, boneGroups, selfOverlap, selfBaseline } from './overlap.js';
+import { voxelise, sharedLitres, skinTo, boneGroups, partComponentBoxes, insideParts, partVolume } from './overlap.js';
 import { TIMING, GAIT, PIECE_SCALE, moveDuration, travelProfile, MAX_PIECE_WIDTH, MAX_PIECE_DEPTH, MELEE_RANGE, LUNGE_LENGTH } from '../gfx/pieces.js';
 
 /**
@@ -166,17 +166,23 @@ function auditAnimation(rep) {
 const OVERLAP_MAJOR = 0.5;
 const OVERLAP_MINOR = 0.15;
 
+/** Cloaks and veils wrap the body on purpose; they are not clipping through it. */
+const GARMENT = /cloak|veil/i;
+
 /**
- * What each body already does to itself, measured on 2026-08-08, plus a third
- * of headroom. This is a RATCHET, not a verdict: these numbers are dominated by
- * authored contact and the point is that they must not grow. Lowering one after
- * genuinely improving a pose is the intended way to use it.
+ * Litres of a prop that may be inside the body carrying it, per creature.
+ *
+ * A RATCHET seeded from what the roster does today, with a little headroom.
+ * The worst on the board came down from 8.94L to 2.34L over this pass by taking
+ * the fold out of the death, hurt, guard, spawn and strike poses; what is left
+ * is small fractions of large parts, and squeezing further flattens the poses.
+ * Lower one of these after genuinely improving a pose — that is what it is for.
  */
-const SELF_CONTACT_CEILING = {
-  ashstrider: 2.6, bell_warden: 7.1, briar_hound: 2.3, cinder_seer: 4.9,
-  gravebound_stalker: 2.9, iron_penitent: 4.7, lantern_wretch: 3.1,
-  mire_bulwark: 11.1, oathward_knight: 5.1, rimefen_hound: 1.0,
-  sorcerer: 5.6, tollveil_wraith: 3.1,
+const SELF_CLIP_CEILING = {
+  ashstrider: 0.6, bell_warden: 1.7, briar_hound: 1.0, cinder_seer: 1.1,
+  gravebound_stalker: 0.4, iron_penitent: 2.7, lantern_wretch: 0.5,
+  mire_bulwark: 2.1, oathward_knight: 1.2, rimefen_hound: 0.6,
+  sorcerer: 2.7, tollveil_wraith: 0.6,
 };
 
 /**
@@ -353,42 +359,68 @@ function auditOverlap(rep) {
       archetype: meta.arch, weight: meta.weight, height: h, id: 7,
       temperament: temperamentOf(id),
     });
+    const groups = boneGroups(rig.geometry, rig.skeleton);
+    const vol = new Map();
+    for (const [bi, tris] of groups) {
+      const bone = rig.skeleton.bones[bi];
+      if (bone) vol.set(bone.name, partVolume(rig.geometry, tris) * 1000);
+    }
     bodies.set(id, {
-      id, rig, mesh, holder, anim,
+      id, rig, mesh, holder, anim, groups, vol,
       xyz: new Float64Array(rig.geometry.attributes.position.count * 3),
-      groups: boneGroups(rig.geometry, rig.skeleton),
+      comps: partComponentBoxes(rig.geometry, groups),
     });
   }
 
-  // ── one body against itself ──
+  // ── a body inside itself: a prop through the owner carrying it ──
   //
-  // Reported, and gated against getting worse, but NOT judged against an
-  // absolute line — because what this measures is surface CO-LOCATION, and for
-  // a single body most co-location is authored. A hand hangs at a hip; a cloak
-  // wraps the hips; a shield is held against a thigh. Subtracting the rest pose
-  // removes some of that and not nearly all of it, so an absolute threshold
-  // here would mostly be a list of creatures being held the way they were
-  // designed to be held.
+  // This is the one that matters to a player looking at a piece. It is measured
+  // as SOLID containment, not surface contact: a part's own primitives, tested
+  // against another part's posed vertices. Three cheaper instruments were tried
+  // and all three ranked it wrong — vertex count says a hand and a maul are
+  // comparable, a whole-part box says the Iron Penitent's maul is four hundred
+  // litres because a long diagonal object's box is mostly air, and surface
+  // co-location puts a hand resting on a hip above a shield through a chest.
   //
-  // Between two SEPARATE bodies the same measurement is unambiguous, because
-  // two bodies on two squares have no business touching at all. That check is
-  // below and it does have a hard line.
+  // Garments are excluded on both sides. A cloak that wraps the hips is the
+  // garment working, and with them in the list they ARE the list.
+  //
+  // The intersection is described by the SMALLER part, because which one is
+  // "inside" the other is an artefact of which box you test against, and the
+  // smaller one is the intruder.
   for (const [id, b] of bodies) {
     poseBody(b, 'idle', 0, [0, 0], 0);
-    const base = selfBaseline(b.mesh, b.rig.geometry, b.rig.skeleton, b.groups);
+    const base = new Map();
+    for (const p of insideParts(b.mesh, b.rig.geometry, b.rig.skeleton, b.comps, 0.01)) {
+      base.set(p.part + '>' + p.inside, p.fraction);
+    }
+    const arch = ARCH_OF[id].arch;
+    // GAIT.leap > 0.4 is the knight alone and both knights are quadrupeds, so
+    // the humanoid and spectre leaps are authored and never played.
+    const reachable = b.anim.available.filter((st) => !(st === 'leap' && arch !== ARCH.QUADRUPED));
     let worst = 0, at = '', pair = '';
-    for (const state of b.anim.available) {
-      for (const ph of [0, 0.25, 0.5, 0.75, 1]) {
+    for (const state of reachable) {
+      for (const ph of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
         poseBody(b, state, ph, [0, 0], 0);
-        const r = selfOverlap(b.mesh, b.rig.geometry, b.rig.skeleton, b.groups, base);
-        if (r.worst > worst) { worst = r.worst; at = `${state}@${ph}`; pair = r.worstPair; }
+        for (const p of insideParts(b.mesh, b.rig.geometry, b.rig.skeleton, b.comps, 0.05)) {
+          if (GARMENT.test(p.part) || GARMENT.test(p.inside)) continue;
+          const gain = p.fraction - (base.get(p.part + '>' + p.inside) || 0);
+          if (gain <= 0.06) continue;
+          const buried = gain * Math.min(b.vol.get(p.part) || 0, b.vol.get(p.inside) || 0);
+          if (buried > worst) {
+            worst = buried;
+            at = `${state}@${ph}`;
+            pair = (b.vol.get(p.part) <= b.vol.get(p.inside))
+              ? `${p.part} in ${p.inside}` : `${p.inside} in ${p.part}`;
+          }
+        }
       }
     }
-    rep.note(`selfContact:${id}`, +worst.toFixed(2));
-    const ceiling = SELF_CONTACT_CEILING[id];
+    rep.note(`selfClip:${id}`, +worst.toFixed(2));
+    const ceiling = SELF_CLIP_CEILING[id];
     if (ceiling !== undefined && worst > ceiling) {
-      rep.major('overlap', 'self-contact-regressed',
-        `${id}: "${pair}" at ${at} reaches ${worst.toFixed(2)}L, past its recorded ${ceiling}`);
+      rep.major('overlap', 'self-clip',
+        `${id}: ${worst.toFixed(2)}L of "${pair}" at ${at}, past its recorded ${ceiling}`);
     }
   }
 

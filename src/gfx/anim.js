@@ -370,12 +370,13 @@ const HUMANOID_STATES = {
     p.rot('head', 0.06 * e, 0.30 * e * m, 0);      // eyes stay on the target
 
     // Weapon arm cocks back and up; the off arm counterbalances.
-    p.rot('shoulder' + W, (-1.55 - heavy * 0.5) * e, 0.30 * e * m, (0.42 + heavy * 0.2) * e * m);
+    p.rot('shoulder' + W, (-1.55 - heavy * 0.5) * e, 0.30 * e * m,
+      (-c.armFlare + (0.42 + heavy * 0.2) * e) * m);
     p.rot('elbow' + W, (0.85 + heavy * 0.35) * e, 0, 0);
     // -0.62 rolled the off arm hard across the chest and, on a wide body, into
     // it: measured 0.097 from the centreline against a torso half-width near
     // 0.15. It still counterbalances; it just does not pass through the ribs.
-    p.rot('shoulder' + O, 0.42 * e, -0.20 * e * m, -0.08 * e * m);
+    p.rot('shoulder' + O, 0.42 * e, -0.20 * e * m, (c.armFlare - 0.08 * e) * m);
     p.rot('elbow' + O, 0.70 * e, 0, 0);
 
     // Load the back leg.
@@ -398,8 +399,12 @@ const HUMANOID_STATES = {
     p.rot('neck', lerp(0.10, -0.06, e), lerp(0.16, -0.10, e) * m, 0);
     p.rot('head', lerp(0.06, 0.16, e), lerp(0.30, -0.10, e) * m, 0);
 
+    // The resting roll for the WEAPON side is -flare — it is the right arm when
+    // the mirror is +1, and armsAtRest gives the right arm -flare. Starting from
+    // +flare added the resting spread to the swing instead of preserving it,
+    // which is how a forearm ended up inside a hip.
     p.rot('shoulder' + W, lerp(-1.55 - heavy * 0.5, 1.05, e), lerp(0.30, -0.34, e) * m,
-      (c.armFlare + lerp(0.42, 0.16, e)) * m);
+      (-c.armFlare + lerp(0.42, 0.16, e)) * m);
     p.rot('elbow' + W, lerp(0.85 + heavy * 0.35, 0.10, e), 0, 0);
     // The off arm swung to -0.78 across the body, putting the elbow 0.042 from
     // the chest centreline — inside the torso, on the one frame hitstop stops
@@ -407,8 +412,9 @@ const HUMANOID_STATES = {
     // Outward at the finish, not inward. As the torso rotates through the blow
     // the off arm trails wide; rolling it further in at the end put the elbow
     // 0.088 beside and 0.055 BEHIND the chest centre, which is inside the ribs.
+    // ...and the OFF side rests at +flare, so it starts there.
     p.rot('shoulder' + O, lerp(0.42, -0.34, e), lerp(-0.20, 0.10, e) * m,
-      (-c.armFlare + lerp(-0.26, -0.02, e)) * m);
+      (c.armFlare + lerp(-0.12, 0.04, e)) * m);
     p.rot('elbow' + O, lerp(0.70, 0.30, e), 0, 0);
 
     p.rot('hipL', lerp(-0.28, 0.52, e), 0, 0);
@@ -443,8 +449,8 @@ const HUMANOID_STATES = {
     // roll outright throws away the resting flare, so two arms swinging forward
     // together meet at the centreline — and on a narrow body the two hands end
     // up inside each other.
-    p.rot('shoulderL', 0.62 * d, 0, c.armFlare - 0.30 * d);
-    p.rot('shoulderR', 0.58 * d, 0, -c.armFlare + 0.29 * d);
+    p.rot('shoulderL', 0.62 * d, 0, c.armFlare - 0.07 * d);
+    p.rot('shoulderR', 0.58 * d, 0, -c.armFlare + 0.06 * d);
     p.rot('elbowL', 0.90 * d); p.rot('elbowR', 0.86 * d);
     p.rot('hipL', -0.16 * d); p.rot('hipR', -0.10 * d);
     p.rot('kneeL', 0.36 * d); p.rot('kneeR', 0.30 * d);
@@ -475,15 +481,18 @@ const HUMANOID_STATES = {
     // its arms. The corpse holds whatever this ends on, so it is the pose on
     // screen longest.
     p.rot('shoulderL', 0.72 * buckle + 0.30 * fold + flail * 0.3, -0.25 * fold,
-      c.armFlare - 0.42 * buckle - 0.16 * land);
+      c.armFlare + 0.10 * buckle + 0.04 * land);
     p.rot('shoulderR', 0.66 * buckle + 0.28 * fold - flail * 0.3, 0.25 * fold,
-      -c.armFlare + 0.40 * buckle + 0.15 * land);
+      -c.armFlare - 0.09 * buckle - 0.03 * land);
     p.rot('elbowL', 0.95 * buckle + 0.65 * fold);
     p.rot('elbowR', 0.90 * buckle + 0.60 * fold);
 
-    p.rot('hipL', -1.35 * buckle - 0.55 * fold, 0, 0.22 * fold);
+    // -1.35 - 0.55 is 109 degrees of thigh, which folds the knee up through the
+    // ribs — and the corpse holds it for the rest of the game. A body that goes
+    // down folds; it does not put its own leg through its own chest.
+    p.rot('hipL', -0.92 * buckle - 0.34 * fold, 0, 0.22 * fold);
     p.rot('kneeL', 1.95 * buckle + 0.55 * fold);
-    p.rot('hipR', -1.05 * buckle - 0.75 * fold, 0, -0.18 * fold);
+    p.rot('hipR', -0.74 * buckle - 0.46 * fold, 0, -0.18 * fold);
     p.rot('kneeR', 1.55 * buckle + 0.75 * fold);
     p.rot('footL', -0.5 * buckle); p.rot('footR', -0.4 * buckle);
 
@@ -505,8 +514,8 @@ const HUMANOID_STATES = {
     p.add('head', -0.40 * crouch, 0, 0);
     p.add('hipL', -0.95 * crouch); p.add('kneeL', 1.55 * crouch);
     p.add('hipR', -0.95 * crouch); p.add('kneeR', 1.55 * crouch);
-    p.add('shoulderL', 0.5 * crouch, 0, 0.06 * crouch);
-    p.add('shoulderR', 0.5 * crouch, 0, -0.06 * crouch);
+    p.add('shoulderL', 0.5 * crouch, 0, 0.20 * crouch);
+    p.add('shoulderR', 0.5 * crouch, 0, -0.20 * crouch);
     p.addPos('motion', 0, -0.55 * crouch * c.height, 0);
   },
 
@@ -518,10 +527,10 @@ const HUMANOID_STATES = {
     // Held for as long as the crown is answered for, so it is the pose with the
     // most time to be looked at. The shield comes up in front of the body, not
     // into it.
-    p.add('shoulderL', -0.75, 0.25, -0.12);
-    p.add('elbowL', 0.95, 0, 0);
-    p.add('shoulderR', -0.30, -0.20, 0.20);
-    p.add('elbowR', 0.55, 0, 0);
+    p.add('shoulderL', -0.75, 0.25, 0.16);
+    p.add('elbowL', 0.72, 0, 0);
+    p.add('shoulderR', -0.30, -0.20, -0.14);
+    p.add('elbowR', 0.48, 0, 0);
     p.add('hipL', -0.18); p.add('kneeL', 0.30);
     p.add('hipR', 0.14); p.add('kneeR', 0.12);
   },
