@@ -352,12 +352,60 @@ export class VFX {
     p.to = opts.to ?? 2.1;
     p.spin = opts.spin ?? 0;
     p.billboard = !opts.flat;
+    p.travel = null;      // this slot may have been a bolt a moment ago
     p.rotZ = opts.rotation ?? (Math.random() - 0.5) * 1.2;
     if (opts.flat) {
       p.mesh.rotation.set(-Math.PI / 2, 0, p.rotZ);
     }
     p.mesh.scale.setScalar(p.from);
     p.mat.opacity = 1;
+  }
+
+  /**
+   * A cast bolt: a plate that crosses the board and arrives, trailing embers.
+   *
+   * KILL_RITE has carried a `spell` for the bishop and the queen since the
+   * roster was written — frost-nova and fireball — and nothing in the codebase
+   * ever read it. Both of them walked up and swung like a footman instead. This
+   * is the thing that lets a caster cast.
+   *
+   * Returns the flight time in seconds, so the sequencer can resolve the blow
+   * when the bolt lands rather than when the arm moves.
+   */
+  bolt(name, from, to, opts = {}) {
+    const tex = this.plates[name];
+    const speed = opts.speed ?? 11;
+    const dist = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+    const flight = Math.max(0.16, Math.min(0.72, dist / speed));
+    if (!tex) return flight;
+
+    const p = this.platePool[this.plateCursor];
+    this.plateCursor = (this.plateCursor + 1) % MAX_PLATES;
+    p.mat.map = tex;
+    p.mat.color.set(opts.color ?? 0xffffff);
+    p.mat.needsUpdate = true;
+    p.mesh.visible = true;
+    p.life = 1;
+    p.max = flight;
+    p.from = opts.from ?? 0.5;
+    p.to = opts.to ?? 0.78;
+    p.spin = opts.spin ?? 2.4;
+    p.billboard = true;
+    p.rotZ = (Math.random() - 0.5) * 1.2;
+    p.mesh.position.copy(from);
+    p.mesh.scale.setScalar(p.from);
+    p.mat.opacity = 1;
+    // Travel state. A bolt holds its brightness across the flight and goes out
+    // on arrival, so the fade a plate normally does is suppressed for it.
+    p.travel = {
+      fx: from.x, fy: from.y, fz: from.z,
+      tx: to.x, ty: to.y, tz: to.z,
+      arc: opts.arc ?? Math.min(0.5, dist * 0.10),
+      trail: opts.trail ?? 1,
+      color: opts.color ?? 0xffb066,
+      acc: 0,
+    };
+    return flight;
   }
 
   shockwave(pos, opts = {}) {
@@ -388,7 +436,7 @@ export class VFX {
     this.chunks.life.fill(0);
     for (let i = 0; i < MAX_CHUNKS; i++) this._parkChunk(i);
     this.chunks.mesh.instanceMatrix.needsUpdate = true;
-    for (const p of this.platePool) { p.life = 0; p.mesh.visible = false; p.mat.opacity = 0; }
+    for (const p of this.platePool) { p.life = 0; p.mesh.visible = false; p.mat.opacity = 0; p.travel = null; }
     for (const r of this.ringPool) { r.life = 0; r.mesh.visible = false; r.mat.opacity = 0; }
     this._flushParticles();
   }
@@ -519,6 +567,42 @@ export class VFX {
       if (p.life <= 0) continue;
       p.life = Math.max(0, p.life - d / p.max);
       const k = 1 - p.life;
+
+      if (p.travel) {
+        const T = p.travel;
+        // Constant speed, with a slight lift over the middle so the bolt reads
+        // as thrown rather than slid along the floor.
+        p.mesh.position.set(
+          T.fx + (T.tx - T.fx) * k,
+          T.fy + (T.ty - T.fy) * k + Math.sin(k * Math.PI) * T.arc,
+          T.fz + (T.tz - T.fz) * k,
+        );
+        // Embers shed along the path, at a fixed rate per second of flight so a
+        // long cast does not become a solid line of them.
+        T.acc += d;
+        while (T.acc > 0.018 && T.trail) {
+          T.acc -= 0.018;
+          this._spawnParticle(
+            p.mesh.position.x + (Math.random() - 0.5) * 0.08,
+            p.mesh.position.y + (Math.random() - 0.5) * 0.08,
+            p.mesh.position.z + (Math.random() - 0.5) * 0.08,
+            (Math.random() - 0.5) * 0.5, Math.random() * 0.5, (Math.random() - 0.5) * 0.5,
+            0.05 + Math.random() * 0.05, 0.30 + Math.random() * 0.25, T.color, 2, 1.6, 0,
+          );
+        }
+        const sc2 = p.from + (p.to - p.from) * k;
+        p.mesh.scale.set(sc2, sc2, sc2);
+        // Full brightness the whole way, out at the end: a bolt that faded as it
+        // flew would arrive as nothing.
+        p.mat.opacity = p.life > 0.12 ? 1 : p.life / 0.12;
+        if (p.billboard && camera) {
+          p.mesh.quaternion.copy(camera.quaternion);
+          p.mesh.rotateZ(p.rotZ + p.spin * k);
+        }
+        if (p.life <= 0) { p.mesh.visible = false; p.mat.map = null; p.travel = null; }
+        continue;
+      }
+
       const sc = p.from + (p.to - p.from) * (1 - Math.pow(1 - k, 3));
       p.mesh.scale.set(sc, sc, sc);
       p.mat.opacity = Math.pow(p.life, 0.65);

@@ -79,12 +79,27 @@ export const ROSTER = {
 export const HERALD_SPRITE = 'hollow_lantern_warden';
 
 /** Per-piece kill signature: which VFX board and which sound answer a capture. */
+/**
+ * How each rank kills.
+ *
+ * `spell` had been carried here since the roster was written and read by
+ * nothing: the bishop and the queen have named workings — a frost nova and a
+ * fireball — and both of them used to walk up to whatever they were killing and
+ * swing at it like a footman. `cast` is what makes the difference real. A body
+ * that casts does not close the distance at all; it stands where it is, works,
+ * and the working crosses the ground on its own.
+ *
+ * The king keeps `evensong-arts` and stays melee on purpose: sanctum-swordfire
+ * is a burning sword, and it kills the thing in front of it.
+ */
 export const KILL_RITE = {
   [PAWN]:   { vfx: 'impact-vfx-pool',   sfx: 'capture_crush',  spell: null,             shake: 0.35, blood: 1.0 },
   [KNIGHT]: { vfx: 'backstab',          sfx: 'capture_bite',   spell: null,             shake: 0.5,  blood: 1.35 },
-  [BISHOP]: { vfx: 'frost-nova',        sfx: 'capture_arcane', spell: 'frost-nova',     shake: 0.45, blood: 0.7 },
+  [BISHOP]: { vfx: 'frost-nova',        sfx: 'capture_arcane', spell: 'frost-nova',     shake: 0.45, blood: 0.7,
+              cast: { bolt: 'frost-nova', color: 0x8fd8ff, speed: 13 } },
   [ROOK]:   { vfx: 'cinder-explosion',  sfx: 'capture_crush',  spell: null,             shake: 0.8,  blood: 1.2 },
-  [QUEEN]:  { vfx: 'fireball',          sfx: 'capture_arcane', spell: 'fireball',       shake: 0.7,  blood: 1.1 },
+  [QUEEN]:  { vfx: 'fireball',          sfx: 'capture_arcane', spell: 'fireball',       shake: 0.7,  blood: 1.1,
+              cast: { bolt: 'fireball', color: 0xffa24a, speed: 10 } },
   [KING]:   { vfx: 'sanctum-swordfire', sfx: 'capture_slash',  spell: 'evensong-arts',    shake: 0.9,  blood: 1.5 },
 };
 
