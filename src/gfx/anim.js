@@ -178,12 +178,21 @@ class Pose {
 
 // ── shared pose fragments ─────────────────────────────────────────
 
-/** Arms hanging with a natural outward flare and slight elbow bend. */
+/**
+ * Arms hanging with a natural outward flare and a slight elbow bend.
+ *
+ * The signs were inverted, so the flare pulled the arms IN. Measured on the
+ * Bell Warden standing in plain idle on its home square, before a single move:
+ * shoulders 0.384 apart, hands 0.000 apart — both forearms converging on the
+ * centreline and disappearing into the abdomen. Same for the Mire Bulwark. It
+ * is the first frame of every game and it is on the two widest bodies on the
+ * roster, which is exactly where an arm has the most torso to sink into.
+ */
 function armsAtRest(p, flare = 0.22, bend = 0.30) {
-  p.rot('shoulderL', 0.06, 0, -flare);
-  p.rot('shoulderR', 0.06, 0, flare);
-  p.rot('elbowL', bend, 0, -0.06);
-  p.rot('elbowR', bend, 0, 0.06);
+  p.rot('shoulderL', 0.06, 0, flare);
+  p.rot('shoulderR', 0.06, 0, -flare);
+  p.rot('elbowL', bend, 0, 0.06);
+  p.rot('elbowR', bend, 0, -0.06);
 }
 
 /**
@@ -355,7 +364,10 @@ const HUMANOID_STATES = {
     // Weapon arm cocks back and up; the off arm counterbalances.
     p.rot('shoulder' + W, (-1.55 - heavy * 0.5) * e, 0.30 * e * m, (0.42 + heavy * 0.2) * e * m);
     p.rot('elbow' + W, (0.85 + heavy * 0.35) * e, 0, 0);
-    p.rot('shoulder' + O, 0.42 * e, -0.20 * e * m, -0.62 * e * m);
+    // -0.62 rolled the off arm hard across the chest and, on a wide body, into
+    // it: measured 0.097 from the centreline against a torso half-width near
+    // 0.15. It still counterbalances; it just does not pass through the ribs.
+    p.rot('shoulder' + O, 0.42 * e, -0.20 * e * m, -0.26 * e * m);
     p.rot('elbow' + O, 0.70 * e, 0, 0);
 
     // Load the back leg.
@@ -380,7 +392,13 @@ const HUMANOID_STATES = {
 
     p.rot('shoulder' + W, lerp(-1.55 - heavy * 0.5, 1.05, e), lerp(0.30, -0.34, e) * m, lerp(0.42, 0.16, e) * m);
     p.rot('elbow' + W, lerp(0.85 + heavy * 0.35, 0.10, e), 0, 0);
-    p.rot('shoulder' + O, lerp(0.42, -0.34, e), lerp(-0.20, 0.10, e) * m, lerp(-0.62, -0.78, e) * m);
+    // The off arm swung to -0.78 across the body, putting the elbow 0.042 from
+    // the chest centreline — inside the torso, on the one frame hitstop stops
+    // the clock to make the player look at it.
+    // Outward at the finish, not inward. As the torso rotates through the blow
+    // the off arm trails wide; rolling it further in at the end put the elbow
+    // 0.088 beside and 0.055 BEHIND the chest centre, which is inside the ribs.
+    p.rot('shoulder' + O, lerp(0.42, -0.34, e), lerp(-0.20, 0.10, e) * m, lerp(-0.26, -0.02, e) * m);
     p.rot('elbow' + O, lerp(0.70, 0.30, e), 0, 0);
 
     p.rot('hipL', lerp(-0.28, 0.52, e), 0, 0);
@@ -474,8 +492,11 @@ const HUMANOID_STATES = {
     HUMANOID_STATES.idle(p, ph, c);
     p.add('spine', 0.10, 0.16, 0);
     p.add('chest', 0.06, 0.12, 0);
-    p.add('shoulderL', -0.75, 0.25, -0.30);
-    p.add('elbowL', 1.15, 0, 0);
+    // Held for as long as the crown is answered for, so it is the pose with the
+    // most time to be looked at. The shield comes up in front of the body, not
+    // into it.
+    p.add('shoulderL', -0.75, 0.25, -0.12);
+    p.add('elbowL', 0.95, 0, 0);
     p.add('shoulderR', -0.30, -0.20, 0.20);
     p.add('elbowR', 0.55, 0, 0);
     p.add('hipL', -0.18); p.add('kneeL', 0.30);

@@ -1666,6 +1666,9 @@ async function presentKill(attacker, victim, move) {
 
   const strikeDone = attacker.strike(victim.square, {
     close: !cast,
+    // A caster leans into the working; it does not lunge at something six
+    // squares away.
+    lunge: cast ? 0.14 : undefined,
     // How close is close enough, for THESE two bodies. A single constant is a
     // statement about the average creature, and the roster is not average: two
     // hounds nose to nose need most of a tile and a wretch needs a third of one,
@@ -1772,6 +1775,16 @@ async function presentKill(attacker, victim, move) {
   SFX.play('piece_place', { volume: gaitVolume(attacker), rate: gaitRate(attacker), pan: panOf(worldOfSquare(move.to, _w)) });
   vfx.dust(worldOfSquare(move.to), 0.7);
   attacker.holdFacing();   // stop it snapping back to the way it faced at spawn
+
+  // The square is claimed, so the body on it burns off.
+  //
+  // Two bodies cannot share a square, and laying the corpse aside is not enough
+  // on its own — measured, an offset that halves one matchup makes another
+  // worse, because a corpse nudged 0.34 sideways just slides into a different
+  // part of whoever is standing there. So the victor stands over its kill for
+  // the length of the claim, and then the causeway takes it. Corpses on squares
+  // nobody wants stay as long as MAX_CORPSES allows.
+  victim.fadeAway();
 }
 
 async function presentCastle(rookRig, rookTo) {

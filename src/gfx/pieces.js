@@ -58,6 +58,14 @@ const BADGE_BASE = 0.27;
  */
 export const MELEE_RANGE = 0.82;
 
+/**
+ * How far a body presses forward as it swings, and how far it settles back to
+ * load the blow. Both are LENGTHS in board units, converted to a fraction of
+ * whatever gap this particular attack spans.
+ */
+export const LUNGE_LENGTH = 0.34;
+export const PULL_LENGTH = 0.07;
+
 /** Board units. Roster heights are multiplied by this to sit on a 1.0 tile. */
 export const PIECE_SCALE = 0.88;
 export const MAX_PIECE_WIDTH = 1.12;
@@ -107,6 +115,12 @@ export function travelProfile(k, dur) {
   if (k > 1 - r) { const w = (1 - k) / r; return 1 - V * r * (w * w * w - 0.5 * w * w * w * w); }
   return V * (r * 0.5 + (k - r));
 }
+/** Deterministic 0..1 from an integer — the same body staggers the same way. */
+function hash(n) {
+  const x = Math.sin(n * 91.7 + 3.1) * 43758.5453;
+  return x - Math.floor(x);
+}
+
 const shortAngle = (a) => {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
@@ -378,6 +392,22 @@ export class PieceFactory {
       return false;
     }
 
+    // Lay the body off the centre of its square, along the way it fell.
+    //
+    // The killer claims that square a moment later, and used to end its turn
+    // standing at exactly the same point as the body it had just made — root to
+    // root, 0.000 apart — with a measured tens of litres of one inside the
+    // other, on screen for the rest of the game. A recapture then dropped a
+    // second corpse onto the first at the same point again, so the stagger is
+    // per-body rather than a constant.
+    const fall = piece._killDir ?? 0;
+    const f = piece._facing;
+    const h = hash(piece.id ?? 0);
+    const side = (fall >= 0 ? 1 : -1) * (0.26 + h * 0.10);
+    const back = 0.10 + hash(1 + (piece.id ?? 0)) * 0.12;
+    piece.root.position.x += Math.cos(f) * side - Math.sin(f) * back;
+    piece.root.position.z += -Math.sin(f) * side - Math.cos(f) * back;
+
     piece.isCorpse = true;
     piece.uniforms.uGrim.value = 0.55;
     piece.uniforms.uBlood.value = Math.max(0.6, piece.uniforms.uBlood.value);
@@ -387,10 +417,19 @@ export class PieceFactory {
     piece.mesh.castShadow = false;
     this.corpses.push(piece);
 
-    // The causeway only holds so many. The oldest burn away.
-    while (this.corpses.length > MAX_CORPSES) {
-      const old = this.corpses.shift();
-      old.fadeAway();
+    // The causeway only holds so many. The oldest burn away — but they stay on
+    // the list while they do it.
+    //
+    // Shifting them off here is what used to strand them: `update` only calls
+    // updateCorpse for bodies still in this array, so a shifted body's fade
+    // never advanced, `gone` never became true, and it stood at full corpse
+    // opacity for the rest of the game and was never disposed. Past thirty
+    // captures that is eight permanent, un-updatable bodies.
+    let over = this.corpses.length - MAX_CORPSES;
+    for (let i = 0; i < this.corpses.length && over > 0; i++) {
+      if (this.corpses[i]._fade > 0) continue;   // already going
+      this.corpses[i].fadeAway();
+      over--;
     }
     return true;
   }
@@ -494,6 +533,7 @@ export class PieceRig {
     this._basePos = new THREE.Vector3().copy(this.root.position);
     this._from = new THREE.Vector3();
     this._to = new THREE.Vector3();
+    this._lungeF = 0.3; this._pullF = 0.06;
     this._facing = this.root.rotation.y;
     this._baseFacing = this.root.rotation.y;
     this._targetFacing = this._facing;
@@ -631,6 +671,18 @@ export class PieceRig {
     tileToWorld(targetSquare, this._to);
     this._from.copy(this.root.position);
     this.watch(this._to);
+
+    // The lunge is a DISTANCE, not a share of the journey.
+    //
+    // It was 46% of the gap to the victim, which is harmless while something
+    // closes to melee first and bounds that gap — and catastrophic the moment
+    // something does not. A caster works from where it stands, so its gap is the
+    // whole move: an Evensong Sorcerer casting seven tiles slid 3.22 units, most
+    // of the way across the board, in the middle of a spell.
+    const gap = this._from.distanceTo(this._to);
+    const lunge = opts.lunge ?? LUNGE_LENGTH;
+    this._lungeF = gap > 1e-4 ? Math.min(0.46, lunge / gap) : 0;
+    this._pullF = gap > 1e-4 ? Math.min(0.10, PULL_LENGTH * (lunge / LUNGE_LENGTH) / gap) : 0;
 
     this.animator.play('windup', { fade: 0.10 });
     await this._begin('windup', TIMING.windup, { target: targetSquare });
@@ -837,14 +889,14 @@ export class PieceRig {
   _animWindup(k) {
     this.animator.setPhase(k);
     const e = k * k;
-    this.root.position.lerpVectors(this._from, this._to, -0.10 * e);
+    this.root.position.lerpVectors(this._from, this._to, -this._pullF * e);
   }
 
   _animStrike(k, a) {
     this.animator.setPhase(k);
     const e = easeOutCubic(k);
-    const reach = a.advance ? 0.46 : 0.30;
-    this.root.position.lerpVectors(this._from, this._to, -0.10 + (reach + 0.10) * e);
+    const reach = a.advance ? this._lungeF : this._lungeF * 0.65;
+    this.root.position.lerpVectors(this._from, this._to, -this._pullF + (reach + this._pullF) * e);
     if (!a.fired.contact && k >= TIMING.contactAt) {
       a.fired.contact = 1;
       if (a.onContact) a.onContact();
@@ -854,7 +906,7 @@ export class PieceRig {
   _animRecover(k, a) {
     this.animator.setPhase(k);
     const e = easeOutCubic(k);
-    const start = a.advance ? 0.46 : 0.30;
+    const start = a.advance ? this._lungeF : this._lungeF * 0.65;
     this.root.position.lerpVectors(this._from, this._to, start * (1 - e));
     if (k >= 1) this.root.position.copy(this._basePos);
   }
