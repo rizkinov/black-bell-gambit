@@ -4,6 +4,7 @@ import { createCreatureMaterial, createCreatureDepthMaterial } from './rig.js';
 import { CREATURES } from './characters/index.js';
 import { Animator, ARCH, CONTACT_AT } from './anim.js';
 import { FACTIONS, pieceDef, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING } from '../data/manifest.js';
+import { temperamentOf } from '../data/temperament.js';
 
 /**
  * Combat timing, in seconds. Authored here and nowhere else — AI, audio, VFX
@@ -99,7 +100,7 @@ export function moveDuration(dist, speed) {
  * the gait advances on distance, that is what made a walk pile all its steps
  * into the middle of the move and freeze at both ends.
  */
-function travelProfile(k, dur) {
+export function travelProfile(k, dur) {
   const r = Math.min(0.5, Math.max(0.12, 0.22 / Math.max(0.01, dur)));
   const V = 1 / (1 - r);
   if (k < r) { const u = k / r; return V * r * (u * u * u - 0.5 * u * u * u * u); }
@@ -348,6 +349,7 @@ export class PieceFactory {
       weight: def.weight,
       height: h,
       id: id ?? ++this._nextSeed,
+      temperament: temperamentOf(def.sprite),
     });
 
     const piece = new PieceRig({

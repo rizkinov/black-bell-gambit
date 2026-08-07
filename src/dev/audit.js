@@ -2,7 +2,8 @@ import * as THREE from '../../vendor/three.module.js';
 import { Animator, ARCH, strideAt } from '../gfx/anim.js';
 import { CREATURES, CREATURE_IDS } from '../gfx/characters/index.js';
 import { ROSTER, PIECE_ORDER, FACTIONS } from '../data/manifest.js';
-import { TIMING, GAIT, PIECE_SCALE, moveDuration } from '../gfx/pieces.js';
+import { temperamentOf } from '../data/temperament.js';
+import { TIMING, GAIT, PIECE_SCALE, moveDuration, travelProfile } from '../gfx/pieces.js';
 
 /**
  * The quality audit.
@@ -67,6 +68,7 @@ function auditAnimation(rep) {
 
     const anim = new Animator(rig, {
       archetype: meta.arch, weight: meta.weight, height: meta.height, id: 7,
+      temperament: temperamentOf(id),
     });
 
     for (const state of anim.available) {
@@ -165,6 +167,7 @@ function auditFootSkate(rep) {
 
     const anim = new Animator(rig, {
       archetype: meta.arch, weight: meta.weight, height: meta.height, id: 3,
+      temperament: temperamentOf(id),
     });
     anim.play('walk', { fade: 0 });
     anim.blend = 1;
@@ -207,6 +210,45 @@ function auditFootSkate(rep) {
     // game uses.
     const gait = GAIT[meta.type] || { speed: 2, leap: 0 };
     rep.note(`stride:${id}`, +anim.stride.toFixed(3));
+
+    // A real move, driven through the same speed profile the game uses, so the
+    // numbers below are the ones a player actually sees rather than the ones a
+    // constant-velocity treadmill produces. The loop above is a controlled test
+    // of the solver; this is a test of the move.
+    if (gait.leap <= 0.4) {
+      const dist = 5;
+      const dur = moveDuration(dist, gait.speed);
+      const anim2 = new Animator(rig, {
+        archetype: meta.arch, weight: meta.weight, height: meta.height, id: 3,
+        temperament: temperamentOf(id),
+      });
+      anim2.play('walk', { fade: 0 });
+      anim2.blend = 1;
+      const holder2 = new THREE.Group();
+      holder2.add(mesh);
+      const steps = Math.max(2, Math.round(dur * 60));
+      let peakCadence = 0, prevPh = null;
+      for (let i = 0; i <= steps; i++) {
+        const k = i / steps;
+        holder2.position.z = travelProfile(k, dur) * dist;
+        holder2.updateMatrixWorld(true);
+        anim2.update(dur / steps, k * dur, holder2.position);
+        if (prevPh !== null) {
+          let dp = anim2.gaitPhase - prevPh;
+          if (dp < 0) dp += 1;
+          peakCadence = Math.max(peakCadence, dp / (dur / steps));
+        }
+        prevPh = anim2.gaitPhase;
+      }
+      rep.note(`peakCadence:${id}`, +peakCadence.toFixed(2));
+      // The cruise of a real move, not its average. This is the number that was
+      // reporting 2.28 while a queen ran at 7.0.
+      if (peakCadence > 2.4) {
+        rep.major('anim', 'peak-cadence',
+          `${id}: peaks at ${peakCadence.toFixed(2)} gait cycles/s mid-move`);
+      }
+    }
+
     if (gait.leap > 0.4) {
       rep.note(`gait:${id}`, 'leap');   // a bound, not a walk — cadence is moot
     } else {

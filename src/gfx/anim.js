@@ -1,4 +1,5 @@
 import * as THREE from '../../vendor/three.module.js';
+import { DEFAULT as TEMPER_DEFAULT } from '../data/temperament.js';
 
 /**
  * Creature animation.
@@ -227,14 +228,14 @@ const HUMANOID_STATES = {
     const shift = Math.sin(t * 0.27 + c.seed);      // slow weight transfer
 
     p.rot('hips', 0.01, drift * 0.05, shift * 0.035);
-    p.rot('spine', 0.02 + breath * 0.034, -drift * 0.04, -shift * 0.02);
-    p.rot('chest', -0.03 + breath * 0.042, -drift * 0.03, 0);
-    p.rot('neck', 0.02 - breath * 0.022, drift * 0.06, 0);
+    p.rot('spine', 0.02 + breath * 0.034 * c.breathDepth, -drift * 0.04, -shift * 0.02);
+    p.rot('chest', -0.03 + breath * 0.042 * c.breathDepth, -drift * 0.03, 0);
+    p.rot('neck', 0.02 - breath * 0.022 * c.breathDepth, drift * 0.06, 0);
     p.rot('head', -0.04, drift * 0.10, -shift * 0.02);
 
     armsAtRest(p, 0.20 + c.bulk * 0.14, 0.30);
-    p.add('shoulderL', breath * 0.034, 0, -Math.abs(shift) * 0.02);
-    p.add('shoulderR', breath * 0.034, 0, Math.abs(shift) * 0.02);
+    p.add('shoulderL', breath * 0.034 * c.breathDepth, 0, -Math.abs(shift) * 0.02);
+    p.add('shoulderR', breath * 0.034 * c.breathDepth, 0, Math.abs(shift) * 0.02);
 
     // knees never lock; the weighted leg straightens
     p.rot('hipL', -0.02 + shift * 0.05, 0, shift * 0.02);
@@ -243,7 +244,7 @@ const HUMANOID_STATES = {
     p.rot('kneeR', 0.10 + shift * 0.05);
     p.rot('footL', -0.05); p.rot('footR', -0.05);
 
-    p.pos('motion', 0, breath * 0.013 * c.height, 0);
+    p.pos('motion', 0, breath * 0.013 * c.breathDepth * c.height, 0);
   },
 
   /** Stooped, dragging — used by wretches and anything carrying its own grave. */
@@ -314,17 +315,21 @@ const HUMANOID_STATES = {
   windup(p, ph, c) {
     const e = easeIn(ph);
     const heavy = c.bulk;
-    p.rot('hips', -0.06 * e, -0.30 * e, 0);
-    p.rot('spine', -0.20 * e, -0.38 * e, 0.06 * e);
-    p.rot('chest', -0.16 * e, -0.28 * e, 0);
-    p.rot('neck', 0.10 * e, 0.16 * e, 0);
-    p.rot('head', 0.06 * e, 0.30 * e, 0);          // eyes stay on the target
+    // `m` flips every left-right term for a creature that leads with its other
+    // hand. The Lantern Wretch carries its lantern on the left and had been
+    // swinging its empty fist at everything it killed.
+    const W = c.lead, O = c.off, m = c.mirror;
+    p.rot('hips', -0.06 * e, -0.30 * e * m, 0);
+    p.rot('spine', -0.20 * e, -0.38 * e * m, 0.06 * e * m);
+    p.rot('chest', -0.16 * e, -0.28 * e * m, 0);
+    p.rot('neck', 0.10 * e, 0.16 * e * m, 0);
+    p.rot('head', 0.06 * e, 0.30 * e * m, 0);      // eyes stay on the target
 
     // Weapon arm cocks back and up; the off arm counterbalances.
-    p.rot('shoulderR', (-1.55 - heavy * 0.5) * e, 0.30 * e, (0.42 + heavy * 0.2) * e);
-    p.rot('elbowR', (0.85 + heavy * 0.35) * e, 0, 0);
-    p.rot('shoulderL', 0.42 * e, -0.20 * e, -0.62 * e);
-    p.rot('elbowL', 0.70 * e, 0, 0);
+    p.rot('shoulder' + W, (-1.55 - heavy * 0.5) * e, 0.30 * e * m, (0.42 + heavy * 0.2) * e * m);
+    p.rot('elbow' + W, (0.85 + heavy * 0.35) * e, 0, 0);
+    p.rot('shoulder' + O, 0.42 * e, -0.20 * e * m, -0.62 * e * m);
+    p.rot('elbow' + O, 0.70 * e, 0, 0);
 
     // Load the back leg.
     p.rot('hipL', -0.28 * e, 0, 0.05 * e);
@@ -339,16 +344,17 @@ const HUMANOID_STATES = {
   strike(p, ph, c) {
     const e = strikeCurve(ph);
     const heavy = c.bulk;
-    p.rot('hips', 0.05, 0.34 * e - 0.30 * (1 - e), 0);
-    p.rot('spine', lerp(-0.20, 0.26, e), lerp(-0.38, 0.40, e), 0);
-    p.rot('chest', lerp(-0.16, 0.20, e), lerp(-0.28, 0.30, e), 0);
-    p.rot('neck', lerp(0.10, -0.06, e), lerp(0.16, -0.10, e), 0);
-    p.rot('head', lerp(0.06, 0.16, e), lerp(0.30, -0.10, e), 0);
+    const W = c.lead, O = c.off, m = c.mirror;
+    p.rot('hips', 0.05, (0.34 * e - 0.30 * (1 - e)) * m, 0);
+    p.rot('spine', lerp(-0.20, 0.26, e), lerp(-0.38, 0.40, e) * m, 0);
+    p.rot('chest', lerp(-0.16, 0.20, e), lerp(-0.28, 0.30, e) * m, 0);
+    p.rot('neck', lerp(0.10, -0.06, e), lerp(0.16, -0.10, e) * m, 0);
+    p.rot('head', lerp(0.06, 0.16, e), lerp(0.30, -0.10, e) * m, 0);
 
-    p.rot('shoulderR', lerp(-1.55 - heavy * 0.5, 1.05, e), lerp(0.30, -0.34, e), lerp(0.42, 0.16, e));
-    p.rot('elbowR', lerp(0.85 + heavy * 0.35, 0.10, e), 0, 0);
-    p.rot('shoulderL', lerp(0.42, -0.34, e), lerp(-0.20, 0.10, e), lerp(-0.62, -0.78, e));
-    p.rot('elbowL', lerp(0.70, 0.30, e), 0, 0);
+    p.rot('shoulder' + W, lerp(-1.55 - heavy * 0.5, 1.05, e), lerp(0.30, -0.34, e) * m, lerp(0.42, 0.16, e) * m);
+    p.rot('elbow' + W, lerp(0.85 + heavy * 0.35, 0.10, e), 0, 0);
+    p.rot('shoulder' + O, lerp(0.42, -0.34, e), lerp(-0.20, 0.10, e) * m, lerp(-0.62, -0.78, e) * m);
+    p.rot('elbow' + O, lerp(0.70, 0.30, e), 0, 0);
 
     p.rot('hipL', lerp(-0.28, 0.52, e), 0, 0);
     p.rot('kneeL', lerp(0.46, -0.06, e));
@@ -452,13 +458,13 @@ const HUMANOID_STATES = {
 
 const QUADRUPED_STATES = {
   idle(p, ph, c) {
-    const t = c.time * 0.9 + c.seed;
-    const breath = Math.sin(t * 1.35);
+    const t = c.time * 0.9 * c.breathRate + c.seed;
+    const breath = breathe(t * 1.35);
     const drift = Math.sin(t * 0.5 + c.seed * 3.1);
-    p.rot('hips', 0.02 + breath * 0.02, drift * 0.04, 0);
-    p.rot('spine', -0.02 + breath * 0.02, drift * 0.05, 0);
+    p.rot('hips', 0.02 + breath * 0.02 * c.breathDepth, drift * 0.04, 0);
+    p.rot('spine', -0.02 + breath * 0.02 * c.breathDepth, drift * 0.05, 0);
     p.rot('chest', 0.02, drift * 0.05, 0);
-    p.rot('neck', -0.06 - breath * 0.04, drift * 0.14, 0);
+    p.rot('neck', -0.06 - breath * 0.04 * c.breathDepth, drift * 0.14, 0);
     p.rot('head', 0.06, drift * 0.20, drift * 0.06);
     p.rot('shoulderL', -0.06); p.rot('shoulderR', -0.02);
     p.rot('elbowL', 0.12); p.rot('elbowR', 0.10);
@@ -638,7 +644,7 @@ const QUADRUPED_STATES = {
 
 const SPECTRE_STATES = {
   idle(p, ph, c) {
-    const t = c.time * 0.62 + c.seed;
+    const t = c.time * 0.62 * c.breathRate + c.seed;
     const s1 = Math.sin(t), s2 = Math.sin(t * 1.43 + 1.1), s3 = Math.sin(t * 0.71 + 2.3);
     p.rot('hips', s3 * 0.06, s1 * 0.10, s2 * 0.05);
     p.rot('spine', s2 * 0.05, -s1 * 0.06, s3 * 0.04);
@@ -847,6 +853,8 @@ export class Animator {
     this.height = opts.height || 1.5;
     this.weight = clamp(opts.weight ?? 0.5, 0, 1);
     this.seed = opts.seed ?? hash(opts.id ?? 1) * 100;
+    const temper = { ...TEMPER_DEFAULT, ...(opts.temperament || null) };
+    this.temper = temper;
 
     // Heavier bodies move less and slower; lighter ones are quick and loose.
     this.ctx = {
@@ -856,9 +864,18 @@ export class Animator {
       bulk: this.weight,
       light: 1 - this.weight,
       gaitAmp: lerp(1.1, 0.72, this.weight),
-      // A few percent either side of nominal, fixed per body. This is the whole
-      // of what stops a rank of identical pieces pulsing as one metronome.
-      breathRate: 0.9 + hash(this.seed * 3.7) * 0.22,
+      // Per-creature tempo from the temperament, times a few percent of
+      // per-INSTANCE jitter. Both are needed: the first is what makes a Bell
+      // Warden breathe unlike a Wretch, the second is what stops a rank of eight
+      // identical footmen pulsing as one metronome.
+      breathRate: temper.breath * (0.94 + hash(this.seed * 3.7) * 0.13),
+      breathDepth: temper.depth,
+      // Which hand the weapon is in, and the sign that mirrors every asymmetric
+      // term in windup/strike with it.
+      lead: temper.lead === 'L' ? 'L' : 'R',
+      off: temper.lead === 'L' ? 'R' : 'L',
+      mirror: temper.lead === 'L' ? -1 : 1,
+      look: temper.look,
       deathDir: 1,
       scratch: null,
     };
@@ -933,7 +950,7 @@ export class Animator {
       : { foot: rig.rootBone, side: 0, phase: 0, drift: true };
     this._captureFootRest();
 
-    this.stride = opts.stride ?? this._measureStride();
+    this.stride = (opts.stride ?? this._measureStride()) * temper.stride;
     // The step the body is actually taking this frame. Everything that has to
     // agree about where a foot goes — the phase advance and the solver's stance
     // sweep — reads THIS, never `stride`, or the anti-skate guarantee breaks.
@@ -1081,7 +1098,14 @@ export class Animator {
         // Eased into, so a body accelerating out of a square opens its stride
         // over a few frames instead of switching gait between one and the next.
         const scale = strideAt(this.stride, this._vel.length(), this._stretchMax) / this.stride;
-        this._strideScale += (scale - this._strideScale) * (1 - Math.exp(-6 * dt));
+        // Asymmetric, and that asymmetry is the whole point. A single rate lags
+        // the acceleration ramp, so the body was up to speed while its stride
+        // was still short and the legs spun to make up the difference: measured
+        // peak cadence 2.25-2.67 against a cruise of about 1.8. A body opens its
+        // stride the moment it pushes off and closes it gradually, so opening is
+        // quick and closing is not.
+        const rate = scale > this._strideScale ? 16 : 5;
+        this._strideScale += (scale - this._strideScale) * (1 - Math.exp(-rate * dt));
         this.strideNow = this.stride * this._strideScale;
         // The legs have to actually reach as far as they are being asked to.
         c.gaitAmp = this._baseGaitAmp * (0.62 + 0.38 * this._strideScale);
@@ -1141,12 +1165,16 @@ export class Animator {
 
     // ── additive layers ─────────────────────────────────────────
     // head look-at, damped so it never snaps
-    const lk = 1 - Math.exp(-7 * dt);
+    // A hound whips its head round; a Bell Warden turns it like a door. One
+    // gain and one time constant for the whole roster is what made the board
+    // sweep as a single body whenever the camera moved.
+    const g = c.look;
+    const lk = 1 - Math.exp(-7 * g * dt);
     this._lookYaw += (this.lookYaw - this._lookYaw) * lk;
     this._lookPitch += (this.lookPitch - this._lookPitch) * lk;
     if (Math.abs(this._lookYaw) > 0.002 || Math.abs(this._lookPitch) > 0.002) {
-      this.poseOut.add('neck', this._lookPitch * 0.35, this._lookYaw * 0.35, 0);
-      this.poseOut.add('head', this._lookPitch * 0.65, this._lookYaw * 0.65, 0);
+      this.poseOut.add('neck', this._lookPitch * 0.35 * g, this._lookYaw * 0.35 * g, 0);
+      this.poseOut.add('head', this._lookPitch * 0.65 * g, this._lookYaw * 0.65 * g, 0);
     }
 
     // ── momentum lean ───────────────────────────────────────────
@@ -1162,7 +1190,7 @@ export class Animator {
       const heavy = 0.6 + this.weight * 0.8;
       const tF = clamp(-aF * 0.013 * heavy, -0.20, 0.20);
       const tS = clamp(-aS * 0.009 * heavy, -0.13, 0.13);
-      const lk2 = 1 - Math.exp(-9 * dt);
+      const lk2 = 1 - Math.exp(-9 * this.temper.settle * dt);
       this._leanF += (tF - this._leanF) * lk2;
       this._leanS += (tS - this._leanS) * lk2;
       if (Math.abs(this._leanF) > 0.001 || Math.abs(this._leanS) > 0.001) {
@@ -1177,7 +1205,7 @@ export class Animator {
 
     // impact flinch, decaying
     if (this.hitAmount > 0.001) {
-      this.hitAmount = Math.max(0, this.hitAmount - dt * 5.5);
+      this.hitAmount = Math.max(0, this.hitAmount - dt * 5.5 * this.temper.settle);
       const k = this.hitAmount * this.hitAmount;
       const j = Math.sin(time * 62 + this.seed) * k;
       this.poseOut.add('spine', -0.12 * k, j * 0.08, j * 0.06);
@@ -1248,7 +1276,10 @@ export class Animator {
     _m.copy(root.matrixWorld).invert();
     for (const leg of this._legs) {
       _v.setFromMatrixPosition(leg.foot.matrixWorld).applyMatrix4(_m);
-      leg.restX = _v.x;
+      // Stance width. A Bulwark plants wide and a Skirmisher stands narrow, and
+      // it costs one multiply here because the solver drives every foot from
+      // these rest points.
+      leg.restX = _v.x * this.temper.stance;
       leg.restY = _v.y;
       leg.restZ = _v.z;
 
