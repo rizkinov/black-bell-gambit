@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Black Bell · animation review</title>
+<style>
+  :root{ --ink:#07080a; --bone:#d9cfbe; --dim:#8e8578; --ember:#e0662a; --edge:rgba(217,207,190,.14); }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{background:var(--ink);color:var(--bone);font:13px ui-monospace,Menlo,monospace;overflow:hidden;position:relative}
+  /* Absolute, not flex: the canvas carries an intrinsic width in the thousands
+     once the renderer sizes its backing store, and as a flex item that width
+     becomes the basis and crushes the panel next to it. */
+  #stage{position:absolute;left:0;top:0;right:290px;bottom:0;display:block}
+  aside{position:absolute;right:0;top:0;bottom:0;width:290px;border-left:1px solid var(--edge);
+    padding:14px;overflow:auto;background:rgba(0,0,0,.35)}
+  h1{font:600 15px ui-serif,Georgia,serif;letter-spacing:.14em;text-transform:uppercase;margin-bottom:4px}
+  p.lead{color:var(--dim);font-style:italic;font-size:11.5px;line-height:1.55;margin-bottom:14px}
+  h2{font:600 10px ui-monospace;letter-spacing:.18em;text-transform:uppercase;color:var(--dim);
+     margin:16px 0 7px;border-top:1px solid var(--edge);padding-top:11px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+  .grid.one{grid-template-columns:1fr}
+  button{font:inherit;font-size:11.5px;color:var(--bone);background:rgba(0,0,0,.4);border:1px solid var(--edge);
+    border-radius:2px;padding:7px 8px;text-align:left;cursor:pointer;transition:all .12s}
+  button:hover{border-color:var(--ember);background:rgba(45,24,12,.5)}
+  button.on{border-color:var(--ember);background:rgba(74,32,12,.65);color:#fff}
+  #hud{position:absolute;left:16px;top:14px;pointer-events:none;line-height:1.7;text-shadow:0 1px 3px #000}
+  #hud b{font:600 17px ui-serif,Georgia,serif;letter-spacing:.1em;display:block}
+  #hud span{color:var(--dim);display:block}
+  .k{color:var(--ember)}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="hud"></div>
+<aside>
+  <h1>Animation review</h1>
+  <p class="lead">Every creature, every state, driven by the real Animator the game
+  uses — not by poses written out again here. Nothing on this page ships.</p>
+
+  <h2>Creature</h2>
+  <div class="grid one" id="creatures"></div>
+
+  <h2>State</h2>
+  <div class="grid" id="states"></div>
+
+  <h2>Scenario</h2>
+  <div class="grid one" id="scenarios"></div>
+
+  <h2>Transport</h2>
+  <div class="grid" id="transport"></div>
+
+  <h2>Speed</h2>
+  <div class="grid" id="speeds"></div>
+
+  <h2>View</h2>
+  <div class="grid" id="view"></div>
+</aside>
+
+<script type="module">
+import * as THREE from './vendor/three.module.js';
+import { CREATURES } from './src/gfx/characters/index.js';
+import { createCreatureMaterial } from './src/gfx/rig.js';
+import { Animator, ARCH } from './src/gfx/anim.js';
+import { ROSTER, FACTIONS, PIECE_ORDER } from './src/data/manifest.js';
+import { temperamentOf } from './src/data/temperament.js';
+import { TIMING, GAIT, PIECE_SCALE, moveDuration, travelProfile } from './src/gfx/pieces.js';
+
+// ── roster, flattened ──────────────────────────────────────────────
+const ROLL = [];
+for (const f of FACTIONS) {
+  for (const t of PIECE_ORDER) {
+    const d = ROSTER[f.id][t];
+    ROLL.push({ ...d, type: t, faction: f });
+  }
+}
+
+// ── scene ──────────────────────────────────────────────────────────
+const PANEL = 290;   // must match the aside's width in the stylesheet
+const canvas = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setClearColor(0x07080a);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x07080a, 6, 22);
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+
+scene.add(new THREE.HemisphereLight(0x506070, 0x0a0806, 0.7));
+const key = new THREE.DirectionalLight(0xffd7a8, 1.5);
+key.position.set(3, 5, 3);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+scene.add(key);
+const rim = new THREE.DirectionalLight(0x4a6a9a, 0.8);
+rim.position.set(-3, 2, -3);
+scene.add(rim);
+
+// The causeway, so a foot has something to be on and skate against.
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(40, 40),
+  new THREE.MeshStandardMaterial({ color: 0x14161a, roughness: 0.95 }),
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+const grid = new THREE.GridHelper(40, 40, 0x2a2f36, 0x1b1f24);
+grid.position.y = 0.002;
+scene.add(grid);
+
+// ── the subject ────────────────────────────────────────────────────
+const holder = new THREE.Group();
+scene.add(holder);
+let subject = null;   // { rig, mesh, anim, def, height }
+let partner = null;   // the body being attacked, when a scenario needs one
+
+function build(def, group) {
+  const height = def.height * PIECE_SCALE;
+  const rig = CREATURES[def.sprite]({ height });
+  const mat = createCreatureMaterial(def.faction, { height });
+  const mesh = new THREE.SkinnedMesh(rig.geometry, mat);
+  mesh.add(rig.rootBone);
+  mesh.bind(rig.skeleton);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.frustumCulled = false;
+  group.add(mesh);
+  const anim = new Animator(rig, {
+    archetype: def.arch || ARCH.HUMANOID,
+    weight: def.weight,
+    height,
+    id: 7,
+    temperament: temperamentOf(def.sprite),
+  });
+  return { rig, mesh, anim, def, height, uniforms: mat.userData.u, material: mat };
+}
+
+function teardown(s, group) {
+  if (!s) return;
+  group.remove(s.mesh);
+  s.rig.geometry.dispose();
+  s.material.dispose();
+  s.rig.skeleton?.dispose?.();
+}
+
+const partnerGroup = new THREE.Group();
+scene.add(partnerGroup);
+
+let current = ROLL[0];
+function select(def) {
+  current = def;
+  teardown(subject, holder);
+  subject = build(def, holder);
+  restart();
+  paint();
+}
+
+// ── playback ───────────────────────────────────────────────────────
+const STATES = ['idle', 'walk', 'leap', 'windup', 'strike', 'recover', 'hurt', 'death', 'spawn', 'guard'];
+const SCENARIOS = {
+  'hold one state': null,
+  'walk five tiles': 'travel',
+  'a full capture': 'capture',
+  'being struck, then killed': 'victim',
+  'idle → walk → idle': 'loop',
+};
+
+let state = 'idle';
+let scenario = null;
+let speed = 1;
+let playing = true;
+let clock = 0;          // scenario time, in scaled seconds
+let stepOnce = 0;
+let camLock = false;
+
+function restart() {
+  clock = 0;
+  if (!subject) return;
+  subject.anim.reset();
+  holder.position.set(0, 0, 0);
+  holder.rotation.y = 0;
+  subject.anim.play(scenario ? 'idle' : state, { fade: 0 });
+  subject.anim.blend = 1;
+  teardown(partner, partnerGroup);
+  partner = null;
+  if (scenario === 'capture') {
+    partner = build(ROLL[(ROLL.indexOf(current) + 6) % ROLL.length], partnerGroup);
+    partnerGroup.position.set(0, 0, -3);
+    partnerGroup.rotation.y = Math.PI;
+    partner.anim.play('idle', { fade: 0 });
+    partner.anim.blend = 1;
+  }
+}
+
+/** Drive the subject for one scaled step. Returns the label to show. */
+function advance(dt) {
+  const a = subject.anim;
+  if (!scenario) {
+    // One state, held and looped by hand so every phase is reachable.
+    a.play(state, { fade: 0 });
+    a.blend = 1;
+    const LOOPS = state === 'idle' || state === 'walk' || state === 'guard' || state === 'idleStoop';
+    if (LOOPS) {
+      if (state === 'walk') {
+        // Walked at the piece's own authored speed, on a treadmill: the gait
+        // advances on distance, so it has to actually travel — but if it is
+        // allowed to travel forever it walks out of the frame and never comes
+        // back. Wrapping keeps the motion honest and the body on screen.
+        const g = GAIT[current.type] || { speed: 1.4 };
+        holder.position.z -= g.speed * dt;
+        if (holder.position.z < -4) holder.position.z += 8;
+        a.update(dt, clock, holder.position);
+      } else {
+        a.update(dt, clock, null);
+      }
+    } else {
+      a.setPhase((clock % 1.4) / 1.4);
+      a.update(dt, clock, null);
+    }
+    return `${state} · phase ${(a.state === 'walk' ? a.gaitPhase : a.phase).toFixed(3)}`;
+  }
+
+  if (scenario === 'travel' || scenario === 'loop') {
+    const dist = 5;
+    const g = GAIT[current.type] || { speed: 1.4 };
+    const dur = moveDuration(dist, g.speed);
+    const pre = scenario === 'loop' ? 1.2 : 0;
+    const post = scenario === 'loop' ? 1.2 : 0.6;
+    const total = pre + dur + post;
+    const t = clock % total;
+    if (t < pre) {
+      a.play('idle', { fade: 0.14 });
+      a.update(dt, clock, holder.position);
+      return `idle · ${(pre - t).toFixed(2)}s to depart`;
+    }
+    if (t < pre + dur) {
+      const k = (t - pre) / dur;
+      a.play('walk', { fade: 0.14 });
+      holder.position.z = -travelProfile(k, dur) * dist;
+      a.update(dt, clock, holder.position);
+      return `walk · k ${k.toFixed(3)} · gait ${a.gaitPhase.toFixed(3)} · stride ${a.strideNow.toFixed(3)}`;
+    }
+    a.play('idle', { fade: 0.14 });
+    a.update(dt, clock, holder.position);
+    if (t + dt >= total) holder.position.z = 0;
+    return `idle · settled`;
+  }
+
+  // capture / victim share one timeline
+  const W = TIMING.windup, S = TIMING.strike, R = TIMING.recover;
+  const t = clock % (W + S + R + 1.6);
+  const attacker = scenario === 'capture';
+  if (t < W) {
+    a.play(attacker ? 'windup' : 'idle', { fade: 0.10 });
+    a.setPhase(t / W);
+    a.update(dt, clock, holder.position);
+    if (partner) { partner.anim.play('idle', { fade: 0.2 }); partner.anim.update(dt, clock, partnerGroup.position); }
+    return `${attacker ? 'windup' : 'waiting'} · phase ${(t / W).toFixed(3)}`;
+  }
+  if (t < W + S) {
+    const k = (t - W) / S;
+    a.play(attacker ? 'strike' : 'idle', { fade: 0.05 });
+    a.setPhase(k);
+    a.update(dt, clock, holder.position);
+    if (partner) {
+      const hit = k >= TIMING.contactAt;
+      partner.anim.play(hit ? 'hurt' : 'idle', { fade: 0.06 });
+      if (hit) partner.anim.setPhase((k - TIMING.contactAt) / (1 - TIMING.contactAt));
+      partner.anim.update(dt, clock, partnerGroup.position);
+    }
+    return `strike · phase ${k.toFixed(3)}${k >= TIMING.contactAt ? '  <<< CONTACT' : ''}`;
+  }
+  if (t < W + S + R) {
+    const k = (t - W - S) / R;
+    a.play(attacker ? 'recover' : 'hurt', { fade: 0.08 });
+    a.setPhase(k);
+    a.update(dt, clock, holder.position);
+    if (partner) {
+      partner.anim.play('death', { fade: 0.05 });
+      partner.anim.setPhase(Math.min(1, (t - W - S) / TIMING.collapse));
+      partner.anim.update(dt, clock, partnerGroup.position);
+    }
+    return `${attacker ? 'recover' : 'hurt'} · phase ${k.toFixed(3)}`;
+  }
+  const k = Math.min(1, (t - W - S - R) / TIMING.collapse);
+  if (attacker) {
+    a.play('idle', { fade: 0.22 });
+    a.update(dt, clock, holder.position);
+    if (partner) {
+      partner.anim.play('death', { fade: 0 });
+      partner.anim.setPhase(Math.min(1, (t - W - S) / TIMING.collapse));
+      partner.anim.update(dt, clock, partnerGroup.position);
+    }
+    return `idle · the body is still falling (${k.toFixed(2)})`;
+  }
+  a.play('death', { fade: 0.05 });
+  a.setPhase(k);
+  a.update(dt, clock, holder.position);
+  return `death · phase ${k.toFixed(3)}`;
+}
+
+// ── frame ──────────────────────────────────────────────────────────
+let last = performance.now();
+let label = '';
+function frame() {
+  requestAnimationFrame(frame);
+  const now = performance.now();
+  let raw = Math.min(0.05, (now - last) / 1000);
+  last = now;
+
+  if (subject) {
+    if (playing || stepOnce > 0) {
+      const dt = (stepOnce > 0 ? 1 / 60 : raw) * (stepOnce > 0 ? 1 : speed);
+      clock += dt;
+      label = advance(dt);
+      if (stepOnce > 0) stepOnce--;
+    }
+    subject.uniforms.uTime.value = clock;
+    if (partner) partner.uniforms.uTime.value = clock;
+  }
+
+  // Camera: framed on the body, or locked in place so motion is judged against
+  // the world rather than against a camera that follows it.
+  const h = subject ? subject.height : 1.5;
+  const focus = camLock ? new THREE.Vector3(0, h * 0.55, -2.5)
+    : new THREE.Vector3(holder.position.x, h * 0.55, holder.position.z);
+  camera.position.set(focus.x + 2.9, h * 0.95 + 0.6, focus.z + 3.4);
+  camera.lookAt(focus);
+
+  renderer.render(scene, camera);
+  document.getElementById('hud').innerHTML =
+    `<b>${subject ? subject.def.title : ''}</b>` +
+    `<span>${subject ? subject.def.role : ''}</span>` +
+    `<span class="k">${label}</span>` +
+    `<span>${playing ? '' : 'PAUSED · '}${speed}x · t ${clock.toFixed(2)}s</span>`;
+}
+
+function resize() {
+  // Sized from the WINDOW, and the renderer owns the CSS size too.
+  //
+  // Measuring the canvas instead is a trap: setSize(w, h, false) writes the
+  // canvas width/height ATTRIBUTES, a ResizeObserver then measures those, and
+  // the two feed each other — it ran away to 9600x7680 in about four frames.
+  const w = Math.max(240, innerWidth - PANEL);
+  const h = Math.max(240, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setSize(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+
+// ── controls ───────────────────────────────────────────────────────
+function chip(parent, text, on, fn) {
+  const b = document.createElement('button');
+  b.textContent = text;
+  if (on) b.className = 'on';
+  b.onclick = fn;
+  parent.appendChild(b);
+  return b;
+}
+
+function paint() {
+  const C = document.getElementById('creatures'); C.innerHTML = '';
+  for (const d of ROLL) chip(C, `${d.title}`, d === current, () => select(d));
+
+  const S = document.getElementById('states'); S.innerHTML = '';
+  for (const s of STATES) {
+    const has = subject && subject.anim.states[s];
+    const b = chip(S, s, !scenario && state === s, () => { scenario = null; state = s; restart(); paint(); });
+    if (!has) { b.disabled = true; b.style.opacity = 0.3; }
+  }
+
+  const SC = document.getElementById('scenarios'); SC.innerHTML = '';
+  for (const [name, key] of Object.entries(SCENARIOS)) {
+    chip(SC, name, scenario === key && (key !== null || !scenario), () => { scenario = key; restart(); paint(); });
+  }
+
+  const T = document.getElementById('transport'); T.innerHTML = '';
+  chip(T, playing ? 'pause' : 'resume', false, () => { playing = !playing; paint(); });
+  chip(T, 'frame step', false, () => { playing = false; stepOnce = 1; paint(); });
+  chip(T, 'replay', false, () => { restart(); playing = true; paint(); });
+  chip(T, 'step x10', false, () => { playing = false; stepOnce = 10; paint(); });
+
+  const SP = document.getElementById('speeds'); SP.innerHTML = '';
+  for (const v of [0.25, 0.5, 1, 2]) chip(SP, `${v}x`, speed === v, () => { speed = v; paint(); });
+
+  const V = document.getElementById('view'); V.innerHTML = '';
+  chip(V, camLock ? 'camera locked' : 'camera follows', camLock, () => { camLock = !camLock; paint(); });
+  chip(V, 'grid on/off', grid.visible, () => { grid.visible = !grid.visible; paint(); });
+}
+
+addEventListener('keydown', (e) => {
+  if (e.key === ' ') { playing = !playing; paint(); e.preventDefault(); }
+  if (e.key === '.') { playing = false; stepOnce = 1; paint(); }
+  if (e.key === 'r') { restart(); paint(); }
+});
+
+select(ROLL[0]);
+resize();
+frame();
+</script>
+</body>
+</html>
