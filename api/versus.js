@@ -11,6 +11,10 @@
 // reconciliation source after a reload or a dropped channel. A handful of moves
 // a minute is nothing to Redis, and it makes the mode work everywhere.
 //
+// A client repeats what it says until it gets an answer, so nothing here may count
+// twice: a ply is appended once, everything else names its round, and all changes
+// to a room go through change(), one at a time.
+//
 // Results are client-reported — casual integrity only, same stance as the rest
 // of the arcade. The move list makes cheating self-evident to the opponent
 // rather than preventing it.
@@ -22,11 +26,12 @@ const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_
 
 const NAME_RE = /^[\w .\-]{1,12}$/;
 const UCI_RE = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
-const ROOM_TTL = 7200;          // seconds; refreshed on every room write
+const ROOM_TTL = 7200;          // seconds; refreshed by every write and heartbeat
 const LOBBY_STALE = 1800;       // prune waiting rooms after 30 min
-const HB_TTL = 25;              // heartbeat TTL (client refreshes every 10 s)
+const HB_TTL = 45;              // heartbeat TTL (client refreshes every 10 s)
 const SIG_TTL = 300;            // signalling outbox TTL
 const SIG_MAX = 8192;           // max signalling payload bytes
+const SIG_BATCH = 24;           // max payloads per call
 const MOVE_TTL = 7200;
 const MOVE_CAP = 600;           // plies; far beyond any real game
 // Nothing here ever takes a game away from a player on a timer — a locked phone
@@ -47,14 +52,18 @@ async function redis(commands) {
 
 const now = () => Math.floor(Date.now() / 1000);
 const sha = (s) => createHash('sha256').update(String(s)).digest('hex');
+// Presence and signalling belong to a person: 0 opened the room, 1 joined. The
+// seats say who plays white, and a rematch swaps them.
+const who = (room, seat) => (room.round % 2 ? seat : 1 - seat);
 const roomKey = (id) => `bbg:room:${id}`;
-const sigKey = (id, seat) => `bbg:sig:${id}:${seat}`;
-const hbKey = (id, seat) => `bbg:hb:${id}:${seat}`;
+const lockKey = (id) => `bbg:lock:${id}`;
+const sigKey = (id, person) => `bbg:sig:${id}:${person}`;
+const hbKey = (id, person) => `bbg:hb:${id}:${person}`;
 const mvKey = (id) => `bbg:mv:${id}`;
-// Last confirmed sighting of a seat, and of any move at all. Unlike the
+// Last confirmed sighting of a person, and of any move at all. Unlike the
 // heartbeat these outlive an absence, so we can say how long someone has been
 // gone rather than merely that they are not here this second.
-const seenKey = (id, seat) => `bbg:seen:${id}:${seat}`;
+const seenKey = (id, person) => `bbg:seen:${id}:${person}`;
 const mvtsKey = (id) => `bbg:mvts:${id}`;
 
 /**
@@ -84,9 +93,14 @@ end
 return {0, len}
 `;
 
-/** Mark a seat as seen just now. Only ever called for the seat that acted. */
-function touchSeat(id, seat) {
-  return [['SET', seenKey(id, seat), String(now()), 'EX', String(ROOM_TTL)]];
+/** Mark a person as here just now. Only ever called for the one who acted. */
+function touch(id, person) {
+  return [
+    ['SETEX', hbKey(id, person), String(HB_TTL), '1'],
+    ['SET', seenKey(id, person), String(now()), 'EX', String(ROOM_TTL)],
+    ['EXPIRE', roomKey(id), String(ROOM_TTL)],
+    ['EXPIRE', mvKey(id), String(MOVE_TTL)],
+  ];
 }
 
 /**
@@ -124,6 +138,76 @@ async function saveRoom(room) {
 
 const playerIdx = (room, token) => room.players.findIndex((p) => p && p.token === token);
 
+/** An answer that is not a state. */
+class Refused extends Error {
+  constructor(status, error) { super(error); this.status = status; }
+}
+const refuse = (status, error) => { throw new Refused(status, error); };
+
+/** The room somebody asks about, and their seat in it. */
+async function seated(b) {
+  const room = await getRoom(b.roomId);
+  if (!room) refuse(404, 'no-room');
+  const you = playerIdx(room, b.token);
+  if (you < 0) refuse(403, 'bad-token');
+  return { room, you };
+}
+
+/**
+ * Read a room, change it and write it back, while nobody else can. `f` gets the
+ * room and the seat of the one who asks. Answers with the room as saved, or as
+ * it is when `f` returns false.
+ */
+async function change(id, token, f) {
+  if (!/^[A-Z2-9]{4}$/.test(id || '')) refuse(404, 'no-room');
+  for (let i = 0; (await redis([['SET', lockKey(id), '1', 'NX', 'EX', '4']]))[0].result !== 'OK'; i++) {
+    if (i > 60) refuse(503, 'busy');
+    await new Promise((r) => setTimeout(r, 25 + Math.random() * 50));
+  }
+  try {
+    const room = await getRoom(id);
+    if (!room) refuse(404, 'no-room');
+    const you = token === undefined ? -1 : playerIdx(room, token);
+    if (token !== undefined && you < 0) refuse(403, 'bad-token');
+    if (await f(room, you) !== false) await saveRoom(room);
+    return { room, you: token === undefined ? you : playerIdx(room, token) };
+  } finally {
+    await redis([['DEL', lockKey(id)]]);
+  }
+}
+
+/** Is this said about the game that is on? A repeat may arrive a round late. */
+const thisRound = (room, b) => b.round === undefined || b.round === room.round;
+
+/**
+ * Who is here, and may the one who waits end it? The client only shows this; a
+ * claim is judged again when it is made.
+ */
+async function presence(room, you, from = 0) {
+  const other = who(room, 1 - you), t = now();
+  const out = await redis([
+    ['EXISTS', hbKey(room.id, other)],
+    ['GET', seenKey(room.id, other)],
+    ['GET', mvtsKey(room.id)],
+    ['LRANGE', mvKey(room.id), '0', '-1'],
+  ]);
+  const alone = room.players.length < 2;
+  const oppAlive = alone || out[0].result === 1;
+  const awayFor = oppAlive ? 0 : Math.max(0, t - (Number(out[1].result) || room.createdAt || t));
+  const stalledFor = Math.max(0, t - (Number(out[2].result) || room.phaseTs || t));
+  const all = out[3].result || [];
+  const gone = !oppAlive && awayFor >= CLAIM_AFTER;
+  // Nobody has moved for a long time and it is not our ply to make. This
+  // catches a client wedged and heartbeating, which presence alone never
+  // would, so no game can hang about forever.
+  const stalled = !alone && stalledFor >= STALL_AFTER && all.length % 2 === 1 - you;
+  return {
+    oppAlive, awayFor, gone, stalled,
+    claimable: room.phase === 'playing' && (gone || stalled),
+    moves: all.slice(from), from,
+  };
+}
+
 function setPhase(room, phase) {
   room.phase = phase;
   room.phaseTs = now();
@@ -143,7 +227,10 @@ function publicState(room, you) {
     result: room.result,
     endReason: room.endReason,
     winnerSeat: room.winnerSeat,
-    rematch: room.rematch,
+    // Votes for another game: ours, theirs, and whether they are still there to ask.
+    rematch: [!!room.rematch[you], !!room.rematch[1 - you]],
+    oppLeft: !!(room.left && room.left[who(room, 1 - you)]),
+    host: who(room, you) === 0,
     round: room.round,
     version: room.version,
   };
@@ -180,7 +267,8 @@ export default async function handler(req, res) {
       case 'create': {
         const name = typeof b.playerName === 'string' ? b.playerName.trim() : '';
         if (!NAME_RE.test(name)) return res.status(400).json({ error: 'bad-name' });
-        const id = genRoomId();
+        let id = genRoomId();
+        while (await getRoom(id)) id = genRoomId();
         const token = randomBytes(12).toString('hex');
         const room = {
           id,
@@ -202,7 +290,7 @@ export default async function handler(req, res) {
         await redis([
           ['DEL', mvKey(id)],
           ['DEL', mvtsKey(id)],
-          ...touchSeat(id, 0),
+          ...touch(id, 0),
           ['HSET', 'bbg:lobby', id, JSON.stringify({
             name: `${name}'s causeway`, hasPass: room.hasPass, ts: now(),
           })],
@@ -223,27 +311,27 @@ export default async function handler(req, res) {
           } catch { stale.push(flat[i]); }
         }
         if (stale.length) await redis([['HDEL', 'bbg:lobby', ...stale]]);
-        return res.json({ rooms: rooms.slice(0, 20) });
+        // Nobody answers in a room whose owner has gone. A friend still gets in by code.
+        const here = rooms.length ? await redis(rooms.map((r) => ['EXISTS', hbKey(r.id, 0)])) : [];
+        return res.json({ rooms: rooms.filter((r, i) => here[i].result === 1).slice(0, 20) });
       }
 
       case 'join': {
         const name = typeof b.playerName === 'string' ? b.playerName.trim() : '';
         if (!NAME_RE.test(name)) return res.status(400).json({ error: 'bad-name' });
-        const room = await getRoom((b.roomId || '').toUpperCase());
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        if (room.phase !== 'waiting' || room.players.length >= 2) {
-          return res.status(409).json({ error: 'room-full' });
-        }
-        if (room.hasPass && sha(b.pass || '') !== room.passHash) {
-          return res.status(403).json({ error: 'bad-pass' });
-        }
-        const token = randomBytes(12).toString('hex');
-        room.players.push({ name, token, epoch: 1 });
-        setPhase(room, 'playing');
-        await saveRoom(room);
+        // The guest may bring the token. Whoever asks again, because the answer
+        // got lost, then finds the seat taken by nobody but themself.
+        const token = /^[0-9a-f]{24}$/.test(b.token || '') ? b.token : randomBytes(12).toString('hex');
+        const { room } = await change(String(b.roomId || '').toUpperCase(), undefined, (r) => {
+          if (playerIdx(r, token) === 1) return false;
+          if (r.phase !== 'waiting' || r.players.length >= 2) refuse(409, 'room-full');
+          if (r.hasPass && sha(b.pass || '') !== r.passHash) refuse(403, 'bad-pass');
+          r.players.push({ name, token, epoch: 1 });
+          setPhase(r, 'playing');
+        });
         await redis([
           ['HDEL', 'bbg:lobby', room.id],
-          ...touchSeat(room.id, 1),
+          ...touch(room.id, 1),
           ['SET', mvtsKey(room.id), String(now()), 'EX', String(ROOM_TTL)],
         ]);
         return res.json({ roomId: room.id, token, epoch: 1, state: publicState(room, 1) });
@@ -260,61 +348,24 @@ export default async function handler(req, res) {
        * a game but not what the game looks like.
        */
       case 'resume': {
-        const room = await getRoom((b.roomId || '').toUpperCase());
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
-
-        const epoch = seatEpoch(room, you) + 1;
-        room.players[you].epoch = epoch;
-        await saveRoom(room);
-
-        const out = await redis([
-          ['LRANGE', mvKey(room.id), '0', '-1'],
-          ['EXISTS', hbKey(room.id, 1 - you)],
-          // Coming back is proof of life, and it re-arms the room's own clock.
-          ...touchSeat(room.id, you),
-          ['EXPIRE', roomKey(room.id), String(ROOM_TTL)],
-        ]);
+        const { room, you } = await change(String(b.roomId || '').toUpperCase(), String(b.token), (r, seat) => {
+          r.players[seat].epoch = seatEpoch(r, seat) + 1;
+        });
+        // Coming back is proof of life, and it re-arms the room's own clock.
+        await redis(touch(room.id, who(room, you)));
         return res.json({
-          roomId: room.id, epoch,
-          state: publicState(room, you),
-          moves: out[0].result || [],
-          oppAlive: room.players.length > 1 ? out[1].result === 1 : true,
+          roomId: room.id, epoch: seatEpoch(room, you),
+          state: publicState(room, you), ...await presence(room, you),
         });
       }
 
+      /** Everything a client needs to follow a game: who is here, the state, and the moves from `from` on. */
       case 'state': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
-        const other = 1 - you;
-        const out = await redis([
-          ['EXISTS', hbKey(room.id, other)],
-          ['GET', seenKey(room.id, other)],
-          ['GET', mvtsKey(room.id)],
-          ['LLEN', mvKey(room.id)],
-        ]);
-        const oppAlive = room.players.length > 1 ? out[0].result === 1 : true;
-        const t = now();
-        const seen = Number(out[1].result) || room.createdAt || t;
-        const mvts = Number(out[2].result) || room.phaseTs || t;
-        const plies = out[3].result || 0;
+        const { room, you } = await seated(b);
+        const from = b.round === room.round && Number.isInteger(b.from) && b.from > 0 ? b.from : 0;
         return res.json({
-          state: publicState(room, you),
-          oppAlive,
-          // How long the other seat has actually been gone, and whether the
-          // board has moved at all. The client shows a countdown from these;
-          // the server is still the judge when the claim is made.
-          awayFor: oppAlive ? 0 : Math.max(0, t - seen),
-          stalledFor: Math.max(0, t - mvts),
-          claimable: room.phase === 'playing' && (
-            (!oppAlive && t - seen >= CLAIM_AFTER)
-            || (t - mvts >= STALL_AFTER && plies % 2 === other)
-          ),
-          plies,
-          yourEpoch: seatEpoch(room, you),
+          state: publicState(room, you), yourEpoch: seatEpoch(room, you),
+          ...await presence(room, you, from),
         });
       }
 
@@ -324,99 +375,60 @@ export default async function handler(req, res) {
        * into a loss on its own.
        */
       case 'claim': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
-        if (stale(room, you, b)) return res.status(409).json({ error: 'stale-session' });
-        if (room.phase !== 'playing') return res.json({ state: publicState(room, you) });
-        if (room.players.length < 2) return res.status(409).json({ error: 'still-here', awayFor: 0 });
-
-        const other = 1 - you;
-        const out = await redis([
-          ['EXISTS', hbKey(room.id, other)],
-          ['GET', seenKey(room.id, other)],
-          ['GET', mvtsKey(room.id)],
-          ['LLEN', mvKey(room.id)],
-        ]);
-        const t = now();
-        const seen = Number(out[1].result) || room.createdAt || t;
-        const mvts = Number(out[2].result) || room.phaseTs || t;
-        const plies = out[3].result || 0;
-        const gone = out[0].result === 0 && t - seen >= CLAIM_AFTER;
-        // Nobody has moved for a long time and it is not our ply to make. This
-        // catches a client wedged and heartbeating, which presence alone never
-        // would, so no game can hang about forever.
-        const stalled = t - mvts >= STALL_AFTER && plies % 2 === other;
-        if (!gone && !stalled) {
-          return res.status(409).json({ error: 'still-here', awayFor: Math.max(0, t - seen) });
-        }
-
-        room.winnerSeat = you;
-        room.result = 'win';
-        room.endReason = gone ? 'claimed' : 'stalled';
-        setPhase(room, 'over');
-        await saveRoom(room);
+        const { room, you } = await change(b.roomId, b.token, async (r, seat) => {
+          if (stale(r, seat, b)) refuse(409, 'stale-session');
+          if (r.phase !== 'playing') return false;
+          const { gone, stalled } = await presence(r, seat);
+          if (r.players.length < 2 || (!gone && !stalled)) refuse(409, 'still-here');
+          r.winnerSeat = seat;
+          r.result = 'win';
+          r.endReason = gone ? 'claimed' : 'stalled';
+          setPhase(r, 'over');
+        });
         return res.json({ state: publicState(room, you) });
       }
 
       case 'heartbeat': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
+        const { room, you } = await seated(b);
         // A tab left open elsewhere must not keep this seat looking present,
         // or the player who stayed could never claim against it.
         if (stale(room, you, b)) return res.status(409).json({ error: 'stale-session' });
-        await redis([
-          ['SETEX', hbKey(room.id, you), String(HB_TTL), '1'],
-          ...touchSeat(room.id, you),
-        ]);
+        await redis(touch(room.id, who(room, you)));
         return res.json({ ok: true });
       }
 
       // ── WebRTC signalling: each seat has an outbox the other polls ──
       case 'signal': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
-        const raw = JSON.stringify(b.payload || {});
-        if (raw.length > SIG_MAX) return res.status(400).json({ error: 'bad-input' });
-        const cmds = [];
-        if (b.reset) cmds.push(['DEL', sigKey(room.id, you)]);
-        cmds.push(['RPUSH', sigKey(room.id, you), raw]);
-        cmds.push(['EXPIRE', sigKey(room.id, you), String(SIG_TTL)]);
-        await redis(cmds);
+        const { room, you } = await seated(b);
+        const list = (Array.isArray(b.payloads) ? b.payloads : [b.payload || {}]).map((p) => JSON.stringify(p));
+        if (!list.length || list.length > SIG_BATCH || list.some((raw) => raw.length > SIG_MAX)) {
+          return res.status(400).json({ error: 'bad-input' });
+        }
+        const key = sigKey(room.id, who(room, you));
+        await redis([['RPUSH', key, ...list], ['EXPIRE', key, String(SIG_TTL)]]);
         return res.json({ ok: true });
       }
 
       case 'signals': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
+        const { room, you } = await seated(b);
         const cursor = Number.isInteger(b.cursor) && b.cursor >= 0 ? b.cursor : 0;
-        const out = await redis([
-          ['LRANGE', sigKey(room.id, 1 - you), String(cursor), '-1'],
-          ['LLEN', sigKey(room.id, 1 - you)],
-        ]);
+        const key = sigKey(room.id, who(room, 1 - you));
+        const out = await redis([['LRANGE', key, String(cursor), '-1'], ['LLEN', key], ['LINDEX', key, '0']]);
         const raw = out[0].result || [];
         const msgs = [];
         for (const m of raw) { try { msgs.push(JSON.parse(m)); } catch { /* skip */ } }
-        // `len` lets a client notice an expired list and rewind its cursor.
-        return res.json({ msgs, cursor: cursor + raw.length, len: out[1].result || 0 });
+        // A list that nobody wrote to expires, and the next one starts at zero.
+        // `len` and `head` tell the client, whose cursor belongs to the old one.
+        const head = out[2].result ? sha(out[2].result).slice(0, 10) : '';
+        return res.json({ msgs, cursor: cursor + raw.length, len: out[1].result || 0, head });
       }
 
       // ── the authoritative move list ──
       // Every move goes here regardless of transport. RPUSH is atomic, so the
       // list order IS the game; a client that reconnects just replays it.
       case 'move': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
-        if (room.phase !== 'playing') return res.status(409).json({ error: 'not-playing' });
+        const { room, you } = await seated(b);
+        if (room.phase !== 'playing' || !thisRound(room, b)) return res.status(409).json({ error: 'not-playing' });
         const uci = String(b.uci || '').toLowerCase();
         if (!UCI_RE.test(uci)) return res.status(400).json({ error: 'bad-move' });
         const ply = Number.isInteger(b.ply) && b.ply >= 0 ? b.ply : -1;
@@ -429,94 +441,78 @@ export default async function handler(req, res) {
         const ev = await redis([['EVAL', MOVE_SCRIPT, '2', mvKey(room.id), mvtsKey(room.id),
           String(ply), uci, String(MOVE_TTL), String(now())]]);
         const [ok, len] = ev[0].result || [0, 0];
-        if (!ok) {
-          // Behind, or replaying something that is no longer next. Hand back the truth.
-          const all = (await redis([['LRANGE', mvKey(room.id), '0', '-1']]))[0].result || [];
-          return res.status(409).json({ error: 'out-of-sync', moves: all, expectedPly: all.length });
-        }
-        // Playing is what keeps a game alive. The room's own TTL was only ever
-        // set on a room write, and `move` is not one — so a game running past
-        // two hours from the join lost its room while its moves survived, and
-        // every action started answering 404 mid-play.
-        await redis([
-          ...touchSeat(room.id, you),
-          ['EXPIRE', roomKey(room.id), String(ROOM_TTL)],
-        ]);
+        // Behind, or replaying something that is no longer next: the client asks for the list.
+        if (!ok) return res.status(409).json({ error: 'out-of-sync' });
+        // Playing is what keeps a game alive: a move re-arms the room's clock too.
+        await redis(touch(room.id, who(room, you)));
         return res.json({ ok: true, ply: len });
       }
 
+      /** For pages opened before `state` carried the moves. */
       case 'moves': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
-        const from = Number.isInteger(b.from) && b.from >= 0 ? b.from : 0;
+        const { room } = await seated(b);
+        const from = Number.isInteger(b.from) && b.from > 0 ? b.from : 0;
         const out = await redis([['LRANGE', mvKey(room.id), String(from), '-1']]);
         return res.json({ moves: out[0].result || [], from });
       }
 
       // First write wins, so a result survives either side vanishing.
       case 'result': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
-        if (stale(room, you, b)) return res.status(409).json({ error: 'stale-session' });
-        if (room.phase !== 'playing') return res.json({ state: publicState(room, you) });
-        const w = b.winnerSeat;
-        room.winnerSeat = (w === 0 || w === 1) ? w : null;
-        room.result = room.winnerSeat === null ? 'draw' : 'win';
-        room.endReason = typeof b.reason === 'string' ? b.reason.slice(0, 32) : null;
-        setPhase(room, 'over');
-        await saveRoom(room);
+        const { room, you } = await change(b.roomId, b.token, (r, seat) => {
+          if (stale(r, seat, b)) refuse(409, 'stale-session');
+          if (r.phase !== 'playing' || !thisRound(r, b)) return false;
+          const w = b.winnerSeat;
+          r.winnerSeat = (w === 0 || w === 1) ? w : null;
+          r.result = r.winnerSeat === null ? 'draw' : 'win';
+          r.endReason = typeof b.reason === 'string' ? b.reason.slice(0, 32) : null;
+          setPhase(r, 'over');
+        });
         return res.json({ state: publicState(room, you) });
       }
 
       case 'rematch': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.status(404).json({ error: 'no-room' });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.status(403).json({ error: 'bad-token' });
-        if (stale(room, you, b)) return res.status(409).json({ error: 'stale-session' });
-        room.rematch[you] = true;
-        if (room.rematch[0] && room.rematch[1]) {
-          room.rematch = [false, false];
-          room.round++;
-          room.result = null;
-          room.endReason = null;
-          room.winnerSeat = null;
-          setPhase(room, 'playing');
+        const { room, you } = await change(b.roomId, b.token, async (r, seat) => {
+          if (stale(r, seat, b)) refuse(409, 'stale-session');
+          if (r.phase !== 'over' || !thisRound(r, b) || r.players.length < 2) return false;
+          r.rematch[seat] = true;
+          if (!r.rematch[0] || !r.rematch[1]) return true;
+          r.rematch = [false, false];
+          r.round++;
+          r.result = null;
+          r.endReason = null;
+          r.winnerSeat = null;
+          setPhase(r, 'playing');
           // New round, new list — and the seats swap colours so neither side
           // is stuck playing white forever.
-          room.players.reverse();
-          await redis([['DEL', mvKey(room.id)]]);
-        }
-        await saveRoom(room);
-        const idx = playerIdx(room, b.token);
-        return res.json({ state: publicState(room, idx) });
+          r.players.reverse();
+          await redis([
+            ['DEL', mvKey(r.id)],
+            ['SET', mvtsKey(r.id), String(now()), 'EX', String(ROOM_TTL)],
+          ]);
+          return true;
+        });
+        return res.json({ state: publicState(room, you) });
       }
 
       case 'leave': {
-        const room = await getRoom(b.roomId);
-        if (!room) return res.json({ ok: true });
-        const you = playerIdx(room, b.token);
-        if (you < 0) return res.json({ ok: true });
-        // The tab this came from is not the one holding the seat any more.
-        if (stale(room, you, b)) return res.json({ ok: true });
-        if (room.phase === 'waiting') {
-          await redis([
-            ['DEL', roomKey(room.id)],
-            ['DEL', mvKey(room.id)],
-            ['HDEL', 'bbg:lobby', room.id],
-          ]);
-          return res.json({ ok: true });
-        }
-        if (room.phase === 'playing') {
-          room.winnerSeat = 1 - you;
-          room.result = 'win';
-          room.endReason = 'abandoned';
-          setPhase(room, 'over');
-          await saveRoom(room);
+        let empty = false;
+        await change(b.roomId, b.token, (r, seat) => {
+          // The tab this came from may not be the one holding the seat any more.
+          if (stale(r, seat, b)) return false;
+          if (r.phase === 'waiting') { empty = true; return false; }
+          // The other side is told, and nobody waits for a rematch that cannot come.
+          r.left = r.left || [false, false];
+          r.left[who(r, seat)] = true;
+          if (r.phase === 'playing') {
+            r.winnerSeat = 1 - seat;
+            r.result = 'win';
+            r.endReason = 'abandoned';
+            setPhase(r, 'over');
+          }
+          return true;
+        }).catch((err) => { if (!(err instanceof Refused)) throw err; });
+        if (empty) {
+          await redis([['DEL', roomKey(b.roomId)], ['DEL', mvKey(b.roomId)], ['HDEL', 'bbg:lobby', b.roomId]]);
         }
         return res.json({ ok: true });
       }
@@ -525,6 +521,7 @@ export default async function handler(req, res) {
         return res.status(400).json({ error: 'bad-action' });
     }
   } catch (err) {
+    if (err instanceof Refused) return res.status(err.status).json({ error: err.message });
     const msg = String(err && err.message || err);
     if (msg === 'redis-unconfigured') {
       return res.status(503).json({ error: 'versus-unconfigured' });

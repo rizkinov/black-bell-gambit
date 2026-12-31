@@ -32,6 +32,11 @@ No build step, no npm install, no CDN. Three.js is vendored.
 - **Gore.** Arterial spray that lands and stays, gore chunks with physics, blood
   that runs down a body as it dies, corpses that stay on the stones, and a
   drying pass so the board still reads as a board after twenty kills.
+- **Versus.** Two people on one causeway, by a four-letter code. The server
+  keeps the list of moves and a direct line only makes it faster, so a game
+  survives bad networks, hidden tabs and reloads. Nothing is lost on a timer:
+  a seat waits for its player, and only after two minutes of silence may the
+  other side claim the game.
 - **Sound.** Thirty-six cues, all synthesised at runtime — cracked bells, bone,
   gristle, stone — plus the four movements as an adaptive score.
 
@@ -40,7 +45,8 @@ No build step, no npm install, no CDN. Three.js is vendored.
 ```
 index.html          the game
 rigview.html        creature viewer: poses, contact sheet, metrics
-serve.mjs           zero-dependency static server with correct MIME types
+serve.mjs           zero-dependency dev server: static files, and versus on a store in memory
+api/                versus.js — rooms, moves and signalling (Vercel + Upstash Redis)
 vendor/             three.js r185
 assets/             licensed source art, plus derived sprites and keyed VFX
 src/
@@ -48,6 +54,7 @@ src/
   gfx/              rig.js, anim.js, pieces.js, board.js, vfx.js, postfx.js, camera.js
   gfx/characters/   one file per creature + the shared part library
   audio/            sfx.js (synthesised), music.js (adaptive score)
+  net/              versus.js (the match), peer-link.js (the direct line)
   ui/               hud.js
   data/             manifest.js (authored content) + generated palettes/metadata
   dev/              audit.js — the quality harness
@@ -59,9 +66,14 @@ docs/               CONTRACTS.md, CREATURES.md
 ## Verifying it
 
 ```
-node tests/all.mjs                      # engine perft, rig conformance, creatures
+node tests/all.mjs                      # engine perft, rig conformance, creatures, versus
 node tools/check_creature.mjs <id> 1.5  # one creature against the contract
 ```
+
+Versus needs no credentials here: `node serve.mjs`, two tabs, and one of them
+gives the other the code. Deployed, it wants `KV_REST_API_URL` and
+`KV_REST_API_TOKEN` (or the `UPSTASH_REDIS_REST_*` pair), and for players on
+mobile networks a relay in `TURN_URLS`, `TURN_USERNAME` and `TURN_CREDENTIAL`.
 
 In the browser console, `VF` is a review surface for deterministic states:
 

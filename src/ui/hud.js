@@ -43,6 +43,7 @@ export class HUD {
       vsResume: $('vsResume'), vsResumeCode: $('vsResumeCode'), vsResumeLine: $('vsResumeLine'),
       promoGrid: $('promoGrid'), codexGrid: $('codexGrid'),
       overVerdict: $('overVerdict'), overReason: $('overReason'), overEpitaph: $('overEpitaph'),
+      overNote: $('overNote'), btnAgain: $('btnAgain'),
       tallyKills: $('tallyKills'), tallyLosses: $('tallyLosses'), tallyMoves: $('tallyMoves'),
     };
     this.side = 0;
@@ -83,14 +84,17 @@ export class HUD {
     }
 
     for (const b of document.querySelectorAll('#modeChoices .choice')) {
-      b.addEventListener('click', () => {
-        document.querySelectorAll('#modeChoices .choice').forEach((x) => x.classList.remove('sel'));
-        b.classList.add('sel');
-        this.setMode(b.dataset.mode);
-      });
+      b.addEventListener('click', () => this.setMode(b.dataset.mode));
     }
 
     $('btnHost').addEventListener('click', () => this.h.host?.(this._name()));
+    $('btnUnhost').addEventListener('click', () => this.h.unhost?.());
+    $('btnCopyCode').addEventListener('click', async () => {
+      const b = $('btnCopyCode');
+      // Without a clipboard the code can still be read out.
+      b.textContent = await navigator.clipboard?.writeText(this.el.vsCodeText.textContent).then(() => 'COPIED', () => 0) || 'READ IT TO THEM';
+      setTimeout(() => { b.textContent = 'COPY IT'; }, 1800);
+    });
     $('btnJoin').addEventListener('click', () => this.h.joinRoom?.(this._code(), this._name()));
     this.el.roomCodeIn.addEventListener('input', (e) => {
       e.target.value = e.target.value.toUpperCase().replace(/[^A-Z2-9]/g, '').slice(0, 4);
@@ -100,7 +104,6 @@ export class HUD {
     });
 
     $('btnStart').addEventListener('click', () => {
-      if (this.mode === 'versus') { this.vsStatus('Open a causeway, or join one with a code.'); return; }
       this.close('title');
       this.h.start?.(this.side, this.level);
     });
@@ -122,9 +125,17 @@ export class HUD {
     $('btnSettingsClose').addEventListener('click', () => this.close('settings'));
     $('btnUndo').addEventListener('click', () => this.h.undo?.());
     $('btnHint').addEventListener('click', () => this.h.hint?.());
-    $('btnAgain').addEventListener('click', () => { this.close('over'); this.h.restart?.(); });
+    // A rematch needs the other side's word, so the sheet stays up for that one.
+    $('btnAgain').addEventListener('click', () => { if (!this.h.restart?.()) this.close('over'); });
     $('btnToTitle').addEventListener('click', () => { this.close('over'); this.open('title'); this.h.toTitle?.(); });
-    $('btnResign').addEventListener('click', () => { this.close('settings'); this.h.resign?.(); });
+    const resign = $('btnResign'), resignText = resign.textContent;
+    resign.addEventListener('click', () => {
+      const ask = this.h.resign?.() === 'ask';
+      resign.textContent = ask ? 'TOUCH AGAIN TO RESIGN' : resignText;
+      clearTimeout(this._resignTimer);
+      if (ask) this._resignTimer = setTimeout(() => { resign.textContent = resignText; }, 4000);
+      else this.close('settings');
+    });
 
     this._seg('setGore', (v) => this.h.setting?.('gore', Number(v)));
     this._seg('setQuality', (v) => this.h.setting?.('quality', v));
@@ -225,10 +236,10 @@ export class HUD {
 
   setMode(mode) {
     this.mode = mode;
+    for (const b of document.querySelectorAll('#modeChoices .choice')) b.classList.toggle('sel', b.dataset.mode === mode);
+    this.el.title.classList.toggle('versus', mode === 'versus');
     this.el.versusPanel.classList.toggle('on', mode === 'versus');
     this.el.soloPanel.classList.toggle('off', mode === 'versus');
-    document.getElementById('btnStart').textContent =
-      mode === 'versus' ? 'WAITING ON A CAUSEWAY' : 'TOLL THE BELL';
     if (mode === 'versus') {
       try { this.el.vsName.value = this.el.vsName.value || localStorage.getItem('bbg:name') || ''; } catch { /* ignore */ }
       this.h.refreshRooms?.();
@@ -238,6 +249,7 @@ export class HUD {
   vsStatus(html) { this.el.vsStatus.innerHTML = html || ''; }
 
   showRoomCode(code) {
+    this.el.title.classList.toggle('hosting', !!code);
     this.el.vsCode.classList.toggle('on', !!code);
     this.el.vsCodeText.textContent = code || '----';
   }
@@ -268,11 +280,11 @@ export class HUD {
       return;
     }
     chip.classList.add('on');
-    chip.classList.toggle('live', !!info.alive);
+    chip.classList.toggle('live', !!info.alive && !info.offline);
     chip.classList.toggle('p2p', !!info.connected);
     this.el.oppName.textContent = info.name || 'WAITING…';
     this.el.oppRoom.textContent = info.room
-      ? `${info.room}${info.connected ? ' · DIRECT' : info.alive ? ' · RELAY' : ' · GONE'}`
+      ? `${info.room}${info.offline ? ' · OFFLINE' : info.connected ? ' · DIRECT' : info.alive ? ' · RELAY' : ' · GONE'}`
       : '';
     this._setLinkNote(info);
   }
@@ -285,9 +297,15 @@ export class HUD {
   _setLinkNote(info) {
     const note = this.el.linkNote;
     if (!note) return;
-    if (info.alive || !info.room) { note.classList.remove('on', 'can'); return; }
+    if (info.offline) {
+      this.el.linkNoteText.textContent = 'your line is down. your seat is kept, and it goes on by itself.';
+      note.classList.add('on');
+      note.classList.remove('can');
+      return;
+    }
+    if (!info.playing || (info.alive && !info.claimable)) { note.classList.remove('on', 'can'); return; }
     if (info.claimable) {
-      this.el.linkNoteText.textContent = 'they have not come back.';
+      this.el.linkNoteText.textContent = info.alive ? 'they have stood there a long time.' : 'they have not come back.';
       note.classList.add('on', 'can');
       return;
     }
@@ -308,6 +326,7 @@ export class HUD {
     const box = this.el.vsResume;
     if (!box) return;
     if (!session) { box.classList.remove('on'); return; }
+    if (this.mode !== 'versus') this.setMode('versus');       // where the card is
     this.el.vsResumeCode.textContent = session.roomId;
     const mins = Math.round((Date.now() - (session.savedAt || Date.now())) / 60000);
     const when = !session.savedAt || Date.now() < session.savedAt ? ''
@@ -561,7 +580,14 @@ export class HUD {
     this.el.tallyKills.textContent = String(kills);
     this.el.tallyLosses.textContent = String(losses);
     this.el.tallyMoves.textContent = String(moves);
+    this.setRematch('', true);
     this.open('over');
+  }
+
+  /** The foot of the end sheet: what the other side says to another game, and whether we may ask. */
+  setRematch(note, canAsk) {
+    this.el.overNote.textContent = note;
+    this.el.btnAgain.style.display = canAsk ? '' : 'none';
   }
 
   // ── codex ───────────────────────────────────────────────────────
