@@ -405,6 +405,7 @@ export class PieceFactory {
     this.hitboxes.push(hitbox);
     this.group.add(root);
     this.rigs.add(piece);
+    this.onCreate?.(piece);
     return piece;
   }
 

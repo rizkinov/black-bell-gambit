@@ -1,3 +1,4 @@
+import { Causeway } from './gfx/causeway.js';
 import * as THREE from '../vendor/three.module.js';
 import * as Chess from './chess/engine.js';
 import { SFX } from './audio/sfx.js';
@@ -98,7 +99,8 @@ function veilAllowsDraw(raw) {
   if (!veiled) return true;
   if (veilQuiet > 0) { veilQuiet -= raw; return false; }
   veilCarry += raw;
-  if (veilCarry < 1 / VEILED_HZ) return false;
+  const interval = hud?.isOpen('title') ? 1 / 24 : 1 / VEILED_HZ;
+  if (veilCarry < interval) return false;
   veilCarry = 0;
   return true;
 }
@@ -225,7 +227,7 @@ const state = {
   opening: false,
 };
 
-let renderer, scene, camera, rig, arena, factory, vfx, post, hud, music;
+let causeway, renderer, scene, camera, rig, arena, factory, vfx, post, hud, music;
 let textures = {}, plates = {};
 let worker = null, workerReq = 0, workerPending = null;
 let timeScale = 1, hitstopTimer = 0, lastRaw = 1 / 60;
@@ -342,13 +344,7 @@ async function init() {
 
   hud.progress(0.86, 'lighting the sconces');
   post = new PostFX(renderer, scene, camera, { quality: settings.quality });
-  // Grim, not unreadable. The stock grade crushed the environment out of view:
-  // a heavy vignette plus a negative black lift left the causeway invisible.
-  post.params.vignette = 0.56;
-  post.params.lift = 0.022;
-  post.params.desaturate = 0.26;
-  post.params.contrast = 1.05;
-  post.params.bloomStrength = 0.72;
+  causeway = new Causeway({ renderer, scene, arena, factory, post, settings });
   post.params.bloomRadius = BLOOM_RADIUS;
   post.setSize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
 
@@ -708,6 +704,7 @@ function applyQuality(q) {
   const shadowsChanged = renderer.shadowMap.enabled !== shadows;
   renderer.shadowMap.enabled = shadows;
   post.setQuality(q);
+  if (causeway) causeway.mist.visible = q !== 'low';
   post.setSize(window.innerWidth, window.innerHeight, pr);
   arena.setPixelRatio(pr);
   vfx.setPixelRatio(pr);
@@ -1626,6 +1623,7 @@ async function presentKill(attacker, victim, move) {
         worldOfSquare(victim.square, _w).setY(victim.def.height * 0.52);
         _dir.copy(_w).sub(attacker.root.position).setY(0).normalize();
 
+        causeway.strike(_w, attacker.side);
         hitstop(TIMING.hitstop * (0.7 + rite.shake));
         rig.shake(rite.shake * 1.35, _dir);
         rig.focusOn(_w, { weight: 0.55, push: 1.9, hold: 1.1 });
@@ -2271,6 +2269,7 @@ function stepFrame(raw, draw = true) {
 
   rig.update(raw);
   arena.update(dt, t);
+  causeway.update(t, camera, hud.isOpen('title'));
   factory.update(dt, t, camera);
   vfx.update(dt, camera);
   music.update(raw);

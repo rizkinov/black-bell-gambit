@@ -106,3 +106,12 @@ directly as UI media, board textures, VFX plates, codex plates and score. All
 creature geometry, animation, shaders, audio synthesis and gameplay code are
 original. The reference art informs silhouette and palette; nothing is traced or
 reconstructed from it.
+
+## Moonlit Causeway
+
+The board, faction colours and portrait camera live in `src/gfx/causeway.js`.
+The faction rings share one instanced draw. The same game event that lands
+a capture sends a pulse through the nearby rings and the crack in the bell.
+The lower graphics setting omits ground mist. Reduced motion keeps the title
+camera still and disables the pulse. The lobby and in-game layout share
+`causeway.css`.

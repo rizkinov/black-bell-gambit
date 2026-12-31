@@ -515,6 +515,7 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
   *{animation-duration:.01ms !important;transition-duration:.06s !important}
 }
 </style>
+<link rel="stylesheet" href="./causeway.css">
 </head>
 <body>
 <canvas id="stage"></canvas>
@@ -586,21 +587,21 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 <!-- ── TITLE ─────────────────────────────────────────────────────── -->
 <div class="overlay open" id="title">
   <div class="sheet">
-    <h1>THE BLACK BELL GAMBIT<em>An endless battle on the causeway</em></h1>
+    <h1><span>The</span> Black Bell<br><i>Gambit</i></h1>
     <p class="flavour">Two hosts were sworn to the same bell. When it cracked, both
       claimed the silence. They have been settling it on this causeway for
       eleven hundred years, one flagstone at a time, and neither has ever
       been permitted to stop.</p>
 
-    <div class="eyebrow" style="text-align:left">How this is settled</div>
+    <div class="eyebrow" style="text-align:left">Play chess</div>
     <div class="modes" id="modeChoices">
       <button class="choice sel" data-mode="solo">
         <div class="nm">SOLITARY</div>
-        <div class="ds">Against the opposing choir. It does not tire.</div>
+        <div class="ds">Face the computer</div>
       </button>
       <button class="choice" data-mode="versus">
         <div class="nm">VERSUS</div>
-        <div class="ds">Against another living player, on a shared causeway.</div>
+        <div class="ds">Challenge a friend online</div>
       </button>
     </div>
 
@@ -633,19 +634,19 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
     </div>
 
     <div id="soloPanel">
-    <div class="eyebrow" style="text-align:left">Choose your dead</div>
+    <div class="eyebrow" style="text-align:left">Choose your side</div>
     <div class="choices" id="sideChoices">
       <button class="choice sel" data-side="0">
         <div class="nm">THE OATHBOUND</div>
-        <div class="ds">Cold bone under corpse-light. They still believe the oath means something.</div>
+        <div class="ds">White · Move first</div>
       </button>
       <button class="choice" data-side="1">
         <div class="nm">THE TOLLVEIL</div>
-        <div class="ds">Tallow and rust, lit amber. They know better, and toll anyway.</div>
+        <div class="ds">Black · Move second</div>
       </button>
     </div>
 
-    <div class="eyebrow" style="text-align:left;margin-top:16px">Depth of the opposing choir</div>
+    <div class="eyebrow" style="text-align:left;margin-top:16px">Difficulty</div>
     <div class="diffs" id="diffChoices">
       <button class="diff" data-level="1"><img src="assets/asset-catalog/controller/input-digit-1.png" alt=""><div class="lb">WRETCH</div></button>
       <button class="diff" data-level="2"><img src="assets/asset-catalog/controller/input-digit-2.png" alt=""><div class="lb">SEXTON</div></button>
@@ -658,8 +659,8 @@ input[type=range]{width:150px;accent-color:var(--ember);background:transparent}
 
     <div class="cta">
       <button class="big-btn" id="btnStart">TOLL THE BELL</button>
-      <button class="ghost-btn" id="btnGuideTitle">HOW THIS IS PLAYED</button>
-      <button class="ghost-btn" id="btnCodexTitle">READ THE BESTIARY</button>
+      <button class="ghost-btn" id="btnGuideTitle">HOW TO PLAY</button>
+      <button class="ghost-btn" id="btnCodexTitle">BESTIARY</button>
     </div>
   </div>
 </div>
